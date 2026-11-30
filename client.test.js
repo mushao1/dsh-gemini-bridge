@@ -11,9 +11,7 @@ const React = {
   useEffect() {},
 };
 const locale = {
-  removed: 0,
-  register() { return () => { this.removed++; }; },
-  bind() { return key => key; },
+  getLocale() { return { active: 'en' }; },
   subscribe() { return () => {}; },
 };
 const plugin = definition.factory(name => {
@@ -22,13 +20,12 @@ const plugin = definition.factory(name => {
 });
 let createRegistration;
 let component;
-let cleanup;
+let registrationOptions;
 plugin.apply({
   get(name) { return name === 'locale' ? locale : undefined; },
-  effect(fn) { cleanup = fn(); },
   slots: {
     inject(_name, register) { createRegistration = register; },
-    register(_options, value) { component = value; return () => {}; },
+    register(options, value) { registrationOptions = options; component = value; return () => {}; },
   },
 });
 createRegistration();
@@ -43,7 +40,7 @@ function findButton(tree, label) {
 }
 
 test('pair, enable, and disable buttons call their matching registered commands', () => {
-  for (const [label, command] of [['pair', '/gemini-pair'], ['enable', '/gemini-on'], ['disable', '/gemini-off']]) {
+  for (const [label, command] of [['Pair tab', '/gemini-pair'], ['Enable auto use', '/gemini-on'], ['Turn off', '/gemini-off']]) {
     let draft;
     let submits = 0;
     const actions = { setDraft(value) { draft = value; }, submit() { submits++; } };
@@ -60,15 +57,18 @@ test('composer buttons do not overwrite a non-empty draft', () => {
   const actions = { setDraft(value) { draft = value; }, submit() { submits++; } };
   const state = { draft: 'keep my current work', attachmentIds: [], phase: 'plain' };
   const tree = render(state, actions);
-  const enable = findButton(tree, 'enable');
+  const enable = findButton(tree, 'Enable auto use');
   assert.equal(enable.props.disabled, false);
   enable.props.onClick();
   assert.equal(draft, undefined);
   assert.equal(submits, 0);
 });
 
-test('locale registrations live until plugin disposal', () => {
-  assert.equal(locale.removed, 0);
-  cleanup?.();
-  assert.equal(locale.removed, 2);
+test('slot label is callable from the plugin scope', () => {
+  assert.equal(registrationOptions.label(), 'Gemini');
+});
+
+test('client component does not register a global locale namespace', () => {
+  assert.equal(locale.getLocale().active, 'en');
+  assert.equal(typeof component, 'function');
 });

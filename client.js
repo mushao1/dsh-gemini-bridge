@@ -3,8 +3,6 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
-    const NS = 'dsh-gemini-bridge-ui';
-
     const dictionaries = {
       en: {
         gemini: 'Gemini', pair: 'Pair tab', enable: 'Enable auto use', disable: 'Turn off',
@@ -12,7 +10,7 @@ window.__ModuleLoader__.load({
         cancel: 'Cancel', busy: 'Working…', draftBusy: 'Send or clear the current draft before using Gemini controls.',
         questionRequired: 'Enter a question first.',
       },
-      'zh-CN': {
+      zh: {
         gemini: 'Gemini', pair: '配对标签页', enable: '开启自动咨询', disable: '关闭桥接',
         ask: '提问', prompt: '要发送给 Gemini 的问题', send: '发送问题',
         cancel: '取消', busy: '处理中…', draftBusy: '请先发送或清空当前草稿，再使用 Gemini 按钮。',
@@ -30,7 +28,8 @@ window.__ModuleLoader__.load({
       const [message, setMessage] = React.useState('');
       const locale = props.__geminiLocale;
       React.useEffect(() => locale.subscribe(() => refreshLocale(n => n + 1)), [locale]);
-      const t = locale.bind(NS);
+      const activeLocale = locale.getLocale().active.toLowerCase();
+      const t = key => (activeLocale.startsWith('zh') ? dictionaries.zh : dictionaries.en)[key];
       const clear = !input.draft.trim() && input.attachmentIds.length === 0 && input.phase === 'plain';
 
       const run = (line, after) => {
@@ -91,15 +90,9 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         const locale = ctx.get('locale');
         if (!locale) throw new Error('DSH locale service is unavailable.');
-        const disposeEn = locale.register(NS, 'en', dictionaries.en);
-        const disposeZh = locale.register(NS, 'zh-CN', dictionaries['zh-CN']);
-        const t = locale.bind(NS);
-        ctx.effect(() => () => {
-          disposeZh();
-          disposeEn();
-        });
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
-          name: 'conversation.input.dock', id: 'dsh-gemini-bridge-controls', order: 5, label: () => t('gemini'),
+          name: 'conversation.input.dock', id: 'dsh-gemini-bridge-controls', order: 5,
+          label: () => locale.getLocale().active.toLowerCase().startsWith('zh') ? dictionaries.zh.gemini : dictionaries.en.gemini,
         }, props => h(ButtonBar, { ...props, __geminiLocale: locale })));
       },
     };
