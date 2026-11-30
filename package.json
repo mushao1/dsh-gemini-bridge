@@ -1,0 +1,10 @@
+{
+  "name": "@local/dsh-gemini-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Explicit, on-demand Gemini web companion for DSH through a paired Edge tab.",
+  "exports": { ".": "./index.js", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },
+  "files": ["index.js", "cordis.patch.yml", "locale", "icon.svg", "edge"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

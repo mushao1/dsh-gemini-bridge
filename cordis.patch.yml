@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-gemini-bridge
+      name: '@local/dsh-gemini-bridge'
+      config: {}

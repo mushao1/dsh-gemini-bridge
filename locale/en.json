@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSH Gemini bridge",
+    "description": "Ask Gemini in one explicitly paired Edge tab for an additional reference when requested. Use /gemini-pair to enable and get a temporary token, /gemini-on to enable, /gemini-off to disable, and /gemini QUESTION for a direct question. The ask_gemini tool is offered to the Agent only while enabled. Requires manually loading the Edge extension in edge/. Only the specific question is sent. Gemini's web interface is not a stable API; verify important claims independently."
+  }
+}
