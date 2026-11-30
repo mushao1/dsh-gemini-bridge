@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "DSH Gemini bridge",
-    "description": "After explicit /gemini-on authorization, the model may proactively consult Gemini through a paired Edge tab when useful. Use /gemini-pair to pair, /gemini-off to disable, and /gemini QUESTION for a direct query. Only a focused question is sent; do not share secrets or personal data. Requires the unpacked Edge extension. Gemini’s web interface may change; independently verify important claims."
+    "description": "Composer buttons pair an Edge Gemini tab, authorize proactive model consultation, disable the bridge, or send a focused question. Only after explicit enablement can the model proactively consult Gemini when useful. Load the unpacked Edge extension; independently verify important claims."
   }
 }
