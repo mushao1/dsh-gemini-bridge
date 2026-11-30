@@ -107,7 +107,7 @@ window.__ModuleLoader__.load({
           .dgb-textarea { width:100%; box-sizing:border-box; resize:vertical; border:1px solid var(--dsw-alias-border-l1); border-radius:7px; padding:7px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); font:inherit; font-size:13px; }
           .dgb-message { color:var(--dsw-alias-state-warn-primary); font-size:12px; }
         `);
-        ctx.effect(() => {
+        ctx.effect(() => () => {
           disposeStyle?.();
           disposeZh();
           disposeEn();

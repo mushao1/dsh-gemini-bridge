@@ -11,17 +11,19 @@ const React = {
   useEffect() {},
 };
 const locale = {
-  register() { return () => {}; },
+  removed: 0,
+  register() { return () => { this.removed++; }; },
   bind() { return key => key; },
   subscribe() { return () => {}; },
 };
-const styles = { insert() { return () => {}; } };
+const styles = { removed: 0, insert() { return () => { this.removed++; }; } };
 const plugin = definition.factory(name => ({ react: React, styles }[name]));
 let createRegistration;
 let component;
+let cleanup;
 plugin.apply({
   get(name) { return name === 'locale' ? locale : undefined; },
-  effect(fn) { fn(); },
+  effect(fn) { cleanup = fn(); },
   slots: {
     inject(_name, register) { createRegistration = register; },
     register(_options, value) { component = value; return () => {}; },
@@ -61,4 +63,12 @@ test('composer buttons do not overwrite a non-empty draft', () => {
   enable.props.onClick();
   assert.equal(draft, undefined);
   assert.equal(submits, 0);
+});
+
+test('locale and stylesheet registrations live until plugin disposal', () => {
+  assert.equal(locale.removed, 0);
+  assert.equal(styles.removed, 0);
+  cleanup?.();
+  assert.equal(locale.removed, 2);
+  assert.equal(styles.removed, 1);
 });
