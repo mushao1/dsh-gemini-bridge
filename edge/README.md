@@ -4,14 +4,18 @@ Load `edge/` as an unpacked extension in Edge (`edge://extensions` → Developer
 
 ## Pairing and security
 
-Paste the temporary bearer printed by DSH `/gemini-pair`. Pairing POSTs `http://127.0.0.1:43180/v1/status` with `Authorization: Bearer …` and `{}` and requires `{ "ok": true }` before polling starts. All HTTP happens in the extension service worker, only to the fixed loopback API origin; requests omit credentials and reject redirects. No cookies are read or exported. The token is kept in `chrome.storage.session`, not persisted across browser sessions, and removed on explicit disconnect, paired-tab close, or API/auth failure. The host owns token expiry: 10 minutes to first successful authenticated request, then valid until plugin unload or another `/gemini-pair` command. Pairing validation is that first authenticated request.
+Paste the one-time pairing code printed by DSH `/gemini-pair` from command history. Pairing POSTs `http://127.0.0.1:43180/v1/status` with `Authorization: Bearer <pairing-code>` and `{}`; the response must contain `{ "ok": true, "token": "<64 hex chars>" }`. Only that returned session bearer is stored in `chrome.storage.session`; the one-time code is never persisted. All later requests use the session bearer. HTTP remains fixed to loopback, omits credentials, and rejects redirects. No cookies are read or exported. The session token is removed on explicit disconnect, paired-tab close, or API/auth failure.
 
 ## API
 
-- `POST /v1/status` `{}` → `{ "ok": true }`
-- `POST /v1/next` `{}` → `{ "job": null }` or `{ "job": { "id": "…", "prompt": "…" } }`
+- `POST /v1/status` `{}` → `{ "ok": true, "token": "<64 hex chars>" }` (issues a fresh session token; code is one-use)
+- `POST /v1/state` `{}` → `{ "enabled": true|false, "busy": true|false }`
+- `POST /v1/next` `{ "wait": true }` → `{ "job": null }` or `{ "job": { "id": "…", "prompt": "…" } }`; the host may long-poll for up to 20 seconds
+- `POST /v1/check` `{ "id": "…" }` → `{ "active": true|false }`
 - `POST /v1/result` `{ "id": "…", "answer": "…" }` or `{ "id": "…", "error": "…" }`
 - API errors use JSON `{ "error": "…" }`.
+
+The visible Gemini tab polls frequently and `/next` permits a 20-second host wait (26-second client timeout); a coarse MV3 alarm is retained as fallback. Tasks are not enabled by pairing: use `/gemini-on` on the DSH side. The extension checks `/state` before polling, `/check` before submitting, throughout response generation, and again before reporting a result, so host cancellation/disable discards stale output.
 
 The adapter refuses non-Gemini URLs, oversized/empty prompts, and any non-empty composer, and only reports fresh response content. It times out after 100 seconds. Gemini DOM structure is not a stable public API; unsupported layouts fail closed and require selector maintenance.
 

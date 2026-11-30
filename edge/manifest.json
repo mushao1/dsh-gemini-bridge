@@ -3,7 +3,7 @@
   "name": "DSH Gemini Pair",
   "version": "0.1.0",
   "description": "Explicitly pairs one Gemini tab with a local DSH task endpoint.",
-  "permissions": ["activeTab", "storage", "tabs"],
+  "permissions": ["activeTab", "storage", "tabs", "alarms"],
   "host_permissions": ["http://127.0.0.1:43180/*"],
   "background": { "service_worker": "service-worker.js", "type": "module" },
   "action": { "default_popup": "popup.html", "default_title": "Pair Gemini with DSH" },
