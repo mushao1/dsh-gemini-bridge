@@ -32,6 +32,8 @@ This project provides a local DSH bundle and an unpacked Microsoft Edge extensio
 - The Host server only binds loopback, accepts requests from an explicitly paired extension origin, uses one-use expiring pairing codes and separate session tokens, and limits each request/answer size and request time.
 - This uses UI automation, not Google's API. Google can change the page at any time. Prompt submission and answer extraction have not been verified against your signed-in tab; confirm every important claim independently.
 
-## Development
+## Run the focused checks
 
-Run tests with `node --test host.test.js`. The Host API binds to loopback port 43180 by default. Use `DSH_GEMINI_PORT` to select another test port; keep the Edge extension host permission and URL in sync if changing its default. See [`edge/README.md`](edge/README.md) for the extension API.
+```sh
+node --test host.test.js
+```
