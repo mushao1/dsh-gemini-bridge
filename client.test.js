@@ -16,8 +16,10 @@ const locale = {
   bind() { return key => key; },
   subscribe() { return () => {}; },
 };
-const styles = { removed: 0, insert() { return () => { this.removed++; }; } };
-const plugin = definition.factory(name => ({ react: React, styles }[name]));
+const plugin = definition.factory(name => {
+  if (name === 'react') return React;
+  throw new Error(`Unavailable client module: ${name}`);
+});
 let createRegistration;
 let component;
 let cleanup;
@@ -65,10 +67,8 @@ test('composer buttons do not overwrite a non-empty draft', () => {
   assert.equal(submits, 0);
 });
 
-test('locale and stylesheet registrations live until plugin disposal', () => {
+test('locale registrations live until plugin disposal', () => {
   assert.equal(locale.removed, 0);
-  assert.equal(styles.removed, 0);
   cleanup?.();
   assert.equal(locale.removed, 2);
-  assert.equal(styles.removed, 1);
 });

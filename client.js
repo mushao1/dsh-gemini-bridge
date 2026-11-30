@@ -2,7 +2,6 @@ window.__ModuleLoader__.load({
   id: '@local/dsh-gemini-bridge',
   factory(require) {
     const React = require('react');
-    const styles = require('styles');
     const h = React.createElement;
     const NS = 'dsh-gemini-bridge-ui';
 
@@ -51,20 +50,23 @@ window.__ModuleLoader__.load({
         }
       };
 
+      const buttonStyle = { border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 8, padding: '5px 9px', background: 'var(--dsw-alias-bg-layer-1)', color: 'var(--dsw-alias-label-primary)', font: 'inherit', fontSize: 12, cursor: busy ? 'wait' : 'pointer', opacity: busy ? 0.55 : 1 };
+      const primaryStyle = { ...buttonStyle, borderColor: 'var(--dsw-alias-brand-primary)' };
+      const mutedStyle = { ...buttonStyle, color: 'var(--dsw-alias-label-secondary)' };
       const controls = [
-        h('button', { key: 'pair', type: 'button', className: 'dgb-button', disabled: busy, onClick: () => run('/gemini-pair') }, t('pair')),
-        h('button', { key: 'on', type: 'button', className: 'dgb-button dgb-primary', disabled: busy, onClick: () => run('/gemini-on') }, t('enable')),
-        h('button', { key: 'off', type: 'button', className: 'dgb-button dgb-muted', disabled: busy, onClick: () => run('/gemini-off') }, t('disable')),
-        h('button', { key: 'ask', type: 'button', className: 'dgb-button', disabled: busy, 'aria-expanded': asking, onClick: () => { setAsking(value => !value); setMessage(clear ? '' : t('draftBusy')); } }, t('ask')),
+        h('button', { key: 'pair', type: 'button', style: buttonStyle, disabled: busy, onClick: () => run('/gemini-pair') }, t('pair')),
+        h('button', { key: 'on', type: 'button', style: primaryStyle, disabled: busy, onClick: () => run('/gemini-on') }, t('enable')),
+        h('button', { key: 'off', type: 'button', style: mutedStyle, disabled: busy, onClick: () => run('/gemini-off') }, t('disable')),
+        h('button', { key: 'ask', type: 'button', style: buttonStyle, disabled: busy, 'aria-expanded': asking, onClick: () => { setAsking(value => !value); setMessage(clear ? '' : t('draftBusy')); } }, t('ask')),
       ];
 
-      return h('div', { className: 'dgb-root' },
-        h('div', { className: 'dgb-row' },
-          h('span', { className: 'dgb-title' }, t('gemini')),
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0, color: 'var(--dsw-alias-label-primary)', font: 'inherit' } },
+        h('div', { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 } },
+          h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12, fontWeight: 600, marginRight: 2 } }, t('gemini')),
           ...controls,
         ),
         asking && h('form', {
-          className: 'dgb-ask',
+          style: { display: 'flex', flexDirection: 'column', gap: 6, padding: 8, border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 10, background: 'var(--dsw-alias-bg-layer-1)' },
           onSubmit: event => {
             event.preventDefault();
             const text = question.trim();
@@ -73,14 +75,14 @@ window.__ModuleLoader__.load({
             run(`/gemini ${text}`, () => { setQuestion(''); setAsking(false); });
           },
         },
-          h('label', { className: 'dgb-label', htmlFor: 'dgb-question' }, t('prompt')),
-          h('textarea', { id: 'dgb-question', className: 'dgb-textarea', value: question, maxLength: 20000, rows: 2, onChange: event => setQuestion(event.target.value), autoComplete: 'off' }),
-          h('div', { className: 'dgb-actions' },
-            h('button', { type: 'submit', className: 'dgb-button dgb-primary', disabled: busy || !clear }, busy ? t('busy') : t('send')),
-            h('button', { type: 'button', className: 'dgb-button dgb-muted', onClick: () => { setAsking(false); setMessage(''); } }, t('cancel')),
+          h('label', { htmlFor: 'dgb-question', style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, t('prompt')),
+          h('textarea', { id: 'dgb-question', style: { width: '100%', boxSizing: 'border-box', resize: 'vertical', border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 7, padding: 7, background: 'var(--dsw-alias-bg-base)', color: 'var(--dsw-alias-label-primary)', font: 'inherit', fontSize: 13 }, value: question, maxLength: 20000, rows: 2, onChange: event => setQuestion(event.target.value), autoComplete: 'off' }),
+          h('div', { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 } },
+            h('button', { type: 'submit', style: primaryStyle, disabled: busy || !clear }, busy ? t('busy') : t('send')),
+            h('button', { type: 'button', style: mutedStyle, onClick: () => { setAsking(false); setMessage(''); } }, t('cancel')),
           ),
         ),
-        message && h('div', { className: 'dgb-message', role: 'status' }, message),
+        message && h('div', { role: 'status', style: { color: 'var(--dsw-alias-state-warn-primary)', fontSize: 12 } }, message),
       );
     }
 
@@ -92,23 +94,7 @@ window.__ModuleLoader__.load({
         const disposeEn = locale.register(NS, 'en', dictionaries.en);
         const disposeZh = locale.register(NS, 'zh-CN', dictionaries['zh-CN']);
         const t = locale.bind(NS);
-        const disposeStyle = styles.insert(`
-          .dgb-root { display:flex; flex-direction:column; gap:6px; min-width:0; color:var(--dsw-alias-label-primary); font:inherit; }
-          .dgb-row,.dgb-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
-          .dgb-title { color:var(--dsw-alias-label-secondary); font-size:12px; font-weight:600; margin-right:2px; }
-          .dgb-button { border:1px solid var(--dsw-alias-border-l1); border-radius:8px; padding:5px 9px; background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; line-height:1.3; cursor:pointer; }
-          .dgb-button:hover:not(:disabled) { border-color:var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-2); }
-          .dgb-button:focus-visible,.dgb-textarea:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px; }
-          .dgb-button:disabled { opacity:.5; cursor:not-allowed; }
-          .dgb-primary { border-color:var(--dsw-alias-brand-primary); }
-          .dgb-muted { color:var(--dsw-alias-label-secondary); }
-          .dgb-ask { display:flex; flex-direction:column; gap:6px; padding:8px; border:1px solid var(--dsw-alias-border-l1); border-radius:10px; background:var(--dsw-alias-bg-layer-1); }
-          .dgb-label { color:var(--dsw-alias-label-secondary); font-size:12px; }
-          .dgb-textarea { width:100%; box-sizing:border-box; resize:vertical; border:1px solid var(--dsw-alias-border-l1); border-radius:7px; padding:7px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); font:inherit; font-size:13px; }
-          .dgb-message { color:var(--dsw-alias-state-warn-primary); font-size:12px; }
-        `);
         ctx.effect(() => () => {
-          disposeStyle?.();
           disposeZh();
           disposeEn();
         });
