@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "DSH Gemini 网页桥接",
-    "description": "按需向已手动配对的 Edge Gemini 标签页提问，取得额外参考。使用 /gemini-pair 获取一次性配对码，配对后用 /gemini-on 开启、/gemini-off 关闭，或用 /gemini 问题直接提问。仅开启时向 Agent 提供 ask_gemini 工具。需要手动加载 Edge 扩展，只发送明确提出的问题。Gemini 网页界面不是稳定 API，重要结论请独立核对。"
+    "description": "显式运行 /gemini-on 授权后，大模型可在需要独立核实时自动咨询已配对 Edge 标签页中的 Gemini，无需逐次提醒。用 /gemini-pair 配对、/gemini-off 关闭，或 /gemini 问题直接提问。只发送聚焦问题，不发送秘密或个人信息。需加载 Edge 扩展；网页变化可能导致自动化失效，重要结论请独立核验。"
   }
 }

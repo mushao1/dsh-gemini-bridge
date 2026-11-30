@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "DSH Gemini bridge",
-    "description": "Ask Gemini in one explicitly paired Edge tab for an additional reference. Use /gemini-pair to get a one-time code, /gemini-on to enable, /gemini-off to disable, and /gemini QUESTION to ask directly. Only the specific question is sent. Requires loading the unpacked Edge extension. Gemini’s web interface may change; verify important claims independently."
+    "description": "After explicit /gemini-on authorization, the model may proactively consult Gemini through a paired Edge tab when useful. Use /gemini-pair to pair, /gemini-off to disable, and /gemini QUESTION for a direct query. Only a focused question is sent; do not share secrets or personal data. Requires the unpacked Edge extension. Gemini’s web interface may change; independently verify important claims."
   }
 }

@@ -32,11 +32,18 @@ async function status(tabId) {
     return { paired: true, tabId: s.tabId, hostOnline: false, error: error.message };
   }
 }
+async function isAuthFailure(error) { return /(?:401|403|Not paired|authorization expired|Pairing has changed|browser is not paired)/i.test(error?.message || ''); }
+async function reportTaskError(s, job, error) {
+  try {
+    if (await isActive(s, job.id)) await post('result', s.token, { id: job.id, error: String(error?.message || error || 'Gemini tab could not receive the task.').slice(0, 1000) });
+  } catch { /* Host timeout remains the final fallback if its connection is unavailable. */ }
+}
 async function pollOnce() {
   if (polling) return;
   polling = true;
+  let s;
   try {
-    const s = await state();
+    s = await state();
     if (!s) return;
     const tab = await chrome.tabs.get(s.tabId);
     if (!tab.url || !/^https:\/\/gemini\.google\.com\//.test(tab.url)) throw new Error('Paired tab navigated away from Gemini.');
@@ -45,13 +52,22 @@ async function pollOnce() {
     const data = await post('next', s.token, { wait: true });
     if (data?.job) {
       if (typeof data.job.id !== 'string' || !data.job.id || typeof data.job.prompt !== 'string' || !data.job.prompt.trim()) throw new Error('Malformed task from host.');
-      await chrome.tabs.sendMessage(s.tabId, { type: 'RUN_JOB', job: data.job });
+      try {
+        await chrome.tabs.sendMessage(s.tabId, { type: 'RUN_JOB', job: data.job });
+      } catch (error) {
+        await reportTaskError(s, data.job, error);
+      }
     } else if (data?.job !== null) throw new Error('Malformed /next response.');
   } catch (error) {
-    // Fail closed on API/auth failures instead of keeping a stale pairing.
-    await clearState();
-    await chrome.alarms.clear(ALARM);
-    try { await chrome.runtime.sendMessage({ type: 'PAIR_ERROR', error: error.message }); } catch { /* popup may be closed */ }
+    // Only revoke credentials for explicit auth failures or a closed/navigated paired tab.
+    // Transient loopback/network failures should be retried by the next visible-tab poll/alarm.
+    const message = error?.message || String(error);
+    const tabUnavailable = /(?:No tab with id|invalid tab|navigated away from Gemini)/i.test(message);
+    if (s && (tabUnavailable || await isAuthFailure(error))) {
+      await clearState();
+      await chrome.alarms.clear(ALARM);
+      try { await chrome.runtime.sendMessage({ type: 'PAIR_ERROR', error: message }); } catch { /* popup may be closed */ }
+    }
   } finally {
     polling = false;
   }
