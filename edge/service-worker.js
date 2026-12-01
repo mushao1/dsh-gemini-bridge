@@ -1,35 +1,140 @@
 const API = 'http://127.0.0.1:43180/v1';
 const KEY = 'dshGeminiPair';
+// The popup cannot import this worker, so it records a candidate pairing in local storage; this
+// key is what the popup may reuse to reconnect silently.
+const PAIR_MEMORY = 'dshGeminiLastPair';
 const ALARM = 'dsh-gemini-poll';
+// Only local storage holds entries: it survives browser and extension restarts and never syncs.
+const AREA = 'local';
 let polling = false;
+const FIXED_ORIGIN = 'chrome-extension://laeifjceckiaddmbicgacfgfdjbkeoob';
+const PAUSED = 'dshGeminiAutoPaused';
+let recovering;
+let lifecycleEpoch = 0;
+let stopRequested = false;
+let storageQueue = Promise.resolve();
+function mutateStorage(change) {
+  const operation = storageQueue.then(change);
+  storageQueue = operation.catch(() => {});
+  return operation;
+}
+function assertCurrent(epoch) {
+  if (epoch !== lifecycleEpoch) throw new Error('Connection operation was cancelled by a newer action.');
+}
+const isGemini = tab => !!tab?.url && /^https:\/\/gemini\.google\.com\//.test(tab.url);
+const fixedExtension = () => pairingOrigin() === FIXED_ORIGIN;
+
+/** Resolve once for all popup/alarm callers; never switch an existing live tab. */
+async function automaticState() {
+  if (stopRequested) return null;
+  if (!fixedExtension()) return await state();
+  if ((await chrome.storage[AREA].get(PAUSED))[PAUSED]) return null;
+  if (recovering) return await recovering;
+  const epoch = lifecycleEpoch;
+  recovering = (async () => {
+    const saved = await state() || (await chrome.storage[AREA].get(PAIR_MEMORY))[PAIR_MEMORY];
+    // The pinned extension origin may recover the SAME machine token, not rotate it.
+    // The Host remembers off/revoked preferences; /bind never re-enables a saved off.
+    const binding = await post('bind', undefined);
+    if (!binding?.ok || !/^[0-9a-f]{64}$/.test(binding.token || '')) throw new Error('Invalid fixed binding response.');
+    const host = await post('state', binding.token);
+    if ((await chrome.storage[AREA].get(PAUSED))[PAUSED]) return null;
+    if (Number.isInteger(saved?.tabId)) {
+      const tab = await chrome.tabs.get(saved.tabId).catch(() => null);
+      if (isGemini(tab)) {
+        const active = { ...saved, token: binding.token, fixed: true };
+        await setState(active, epoch);
+        return active;
+      }
+      if (tab) return null; // Navigating an existing bound tab is not consent to switch tabs.
+    }
+    // A delivered request belongs to the old tab even if it vanished. An undelivered
+    // request can safely wait for a replacement; it has not touched Gemini yet.
+    if (host.busy && host.delivered !== false) throw new Error('A task still belongs to the previous Gemini tab. Wait for cancellation/timeout before reconnecting.');
+    const tabs = await chrome.tabs.query({ url: 'https://gemini.google.com/*' });
+    // Prefer the foreground candidate, then deterministic tab ID; do not activate tabs.
+    tabs.sort((a, b) => Number(b.active) - Number(a.active) || a.id - b.id);
+    for (const tab of tabs) {
+      if (!isGemini(tab)) continue;
+      const page = await chrome.tabs.sendMessage(tab.id, { type: 'PING' }).catch(() => null);
+      if (page?.ready !== true || page.busy || page.composerEmpty !== true) continue;
+      const active = { token: binding.token, tabId: tab.id, pairedAt: saved?.pairedAt ?? Date.now(), fixed: true };
+      if ((await chrome.storage[AREA].get(PAUSED))[PAUSED]) return null;
+      await setState(active, epoch);
+      return active;
+    }
+    // Keep the credential but not a dead tab id. A later content poll/alarm retries.
+    await mutateStorage(async () => {
+      assertCurrent(epoch);
+      await chrome.storage[AREA].set({ [PAIR_MEMORY]: { token: binding.token, pairedAt: saved?.pairedAt, fixed: true } });
+      await chrome.storage[AREA].remove(KEY);
+    });
+    return null;
+  })();
+  try { return await recovering; } finally { recovering = undefined; }
+}
+/** Run one worker-lifetime task once, however many times the worker script is evaluated. */
+function single(task) {
+  globalThis.__dshGeminiStarted ??= task();
+}
 
 async function post(path, token, body = {}, timeoutMs = 26000) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  let response;
   try {
-    response = await fetch(`${API}/${path}`, {
+    const response = await fetch(`${API}/${path}`, {
       method: 'POST',
-      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { ...(token ? { 'Authorization': `Bearer ${token}` } : {}), 'Content-Type': 'application/json' },
       body: JSON.stringify(body), cache: 'no-store', credentials: 'omit', redirect: 'error', signal: controller.signal
     });
+    let data;
+    try { data = await response.json(); } catch { throw new Error(`Invalid JSON from /${path} (${response.status})`); }
+    if (!response.ok) throw new Error(data?.error || `/${path} failed (${response.status})`);
+    return data;
   } finally { clearTimeout(timeout); }
-  let data;
-  try { data = await response.json(); } catch { throw new Error(`Invalid JSON from /${path} (${response.status})`); }
-  if (!response.ok) throw new Error(data?.error || `/${path} failed (${response.status})`);
-  return data;
 }
-async function state() { return (await chrome.storage.session.get(KEY))[KEY] || null; }
-async function setState(s) { await chrome.storage.session.set({ [KEY]: s }); }
-async function clearState() { await chrome.storage.session.remove(KEY); }
+/** Retain the session credential locally; the original pairing code was consumed by /status. */
+async function remember(s) { await chrome.storage[AREA].set({ [PAIR_MEMORY]: { origin: pairingOrigin(), tabId: s.tabId, token: s.token, pairedAt: s.pairedAt } }); }
+/** This extension's own origin; the Host binds a saved pairing to it. */
+function pairingOrigin() {
+  try { return chrome.runtime.getURL('').replace(/\/$/, ''); } catch { return ''; }
+}
+async function state() { return (await chrome.storage[AREA].get(KEY))[KEY] || null; }
+async function setState(s, epoch = lifecycleEpoch, resume = false) {
+  await mutateStorage(async () => {
+    assertCurrent(epoch);
+    if (resume) await chrome.storage[AREA].remove(PAUSED);
+    await chrome.storage[AREA].set({ [KEY]: s, [PAIR_MEMORY]: { origin: pairingOrigin(), tabId: s.tabId, token: s.token, pairedAt: s.pairedAt, fixed: s.fixed === true } });
+  });
+  assertCurrent(epoch);
+  if (resume) stopRequested = false;
+}
+async function clearState() { await chrome.storage[AREA].remove(KEY); }
+async function checkTab(tabId) {
+  if (!Number.isInteger(tabId)) throw new Error('Select your Gemini tab first.');
+  const tab = await chrome.tabs.get(tabId);
+  if (!tab.url || !/^https:\/\/gemini\.google\.com\//.test(tab.url)) throw new Error('Select a gemini.google.com tab first.');
+  const ready = await chrome.tabs.sendMessage(tabId, { type: 'PING' }).catch(() => null);
+  if (ready?.ready !== true) throw new Error('Gemini page adapter unavailable. Refresh the Gemini tab after reloading the extension, then reconnect.');
+  return ready;
+}
 async function status(tabId) {
-  const s = await state();
-  if (!s) return { paired: false };
+  const paused = !!(await chrome.storage[AREA].get(PAUSED))[PAUSED];
+  let s;
+  try { s = await automaticState(); }
+  catch (error) { return { paired: false, fixed: fixedExtension(), hostOnline: false, error: error.message }; }
+  if (fixedExtension() && !s) return { paired: false, fixed: true, paused, error: paused ? 'Automatic connection stopped. Click Connect this computer after /gemini-on to resume.' : 'Open a Gemini tab with an empty composer; it connects automatically.' };
+  if (!s) {
+    // Paired before, but the credential is gone (new extension origin after a reload, cleared storage).
+    const previous = (await chrome.storage[AREA].get(PAIR_MEMORY))[PAIR_MEMORY];
+    return { paired: false, reconnectable: /^[0-9a-f]{64}$/i.test(previous?.token || '') };
+  }
   try {
     const host = await post('state', s.token, {});
-    return { paired: true, tabId: s.tabId, hostOnline: true, enabled: host.enabled === true };
+    const page = await checkTab(s.tabId).then(() => ({ contentOnline: true }), error => ({ contentOnline: false, error: error.message }));
+    return { paired: true, fixed: s.fixed === true, tabId: s.tabId, hostOnline: true, enabled: host.enabled === true, ...page };
   } catch (error) {
-    return { paired: true, tabId: s.tabId, hostOnline: false, error: error.message };
+    return { paired: true, fixed: s.fixed === true || fixedExtension(), tabId: s.tabId, hostOnline: false, error: error.message };
   }
 }
 async function isAuthFailure(error) { return /(?:401|403|Not paired|authorization expired|Pairing has changed|browser is not paired)/i.test(error?.message || ''); }
@@ -43,17 +148,26 @@ async function pollOnce() {
   polling = true;
   let s;
   try {
-    s = await state();
+    s = await automaticState();
     if (!s) return;
     const tab = await chrome.tabs.get(s.tabId);
     if (!tab.url || !/^https:\/\/gemini\.google\.com\//.test(tab.url)) throw new Error('Paired tab navigated away from Gemini.');
     const host = await post('state', s.token, {});
     if (host?.enabled !== true) return;
+    // The explicitly paired tab may be in the background while the user works in DSH.
+    // Do not gate delivery on document.visibilityState: MV3 alarms also poll hidden tabs.
+    // If its content script is missing, /next + RUN_JOB reports that error to DSH instead
+    // of silently leaving the question queued until the Host timeout.
+    if (stopRequested || (await chrome.storage[AREA].get(PAUSED))[PAUSED]) return;
+    const epoch = lifecycleEpoch;
     const data = await post('next', s.token, { wait: true });
+    assertCurrent(epoch);
+    if (stopRequested || (await chrome.storage[AREA].get(PAUSED))[PAUSED]) return;
     if (data?.job) {
       if (typeof data.job.id !== 'string' || !data.job.id || typeof data.job.prompt !== 'string' || !data.job.prompt.trim()) throw new Error('Malformed task from host.');
       try {
-        await chrome.tabs.sendMessage(s.tabId, { type: 'RUN_JOB', job: data.job });
+        const result = await chrome.tabs.sendMessage(s.tabId, { type: 'RUN_JOB', job: data.job });
+        if (result?.error) throw new Error(result.error);
       } catch (error) {
         await reportTaskError(s, data.job, error);
       }
@@ -65,7 +179,7 @@ async function pollOnce() {
     const tabUnavailable = /(?:No tab with id|invalid tab|navigated away from Gemini)/i.test(message);
     if (s && (tabUnavailable || await isAuthFailure(error))) {
       await clearState();
-      await chrome.alarms.clear(ALARM);
+      if (!fixedExtension()) await chrome.alarms.clear(ALARM);
       try { await chrome.runtime.sendMessage({ type: 'PAIR_ERROR', error: message }); } catch { /* popup may be closed */ }
     }
   } finally {
@@ -81,39 +195,87 @@ async function startPolling() {
   await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 });
   void pollOnce();
 }
+/** A fresh worker has no alarm; a saved pairing should bring the loop back without any click. */
+single(async () => {
+  const saved = await state();
+  if (saved) await remember(saved);
+  if (saved || fixedExtension()) await startPolling();
+});
 
 chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === ALARM) void pollOnce(); });
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   (async () => {
     if (msg?.type === 'POLL') { await pollOnce(); return { ok: true }; }
     if (msg?.type === 'CHECK_JOB') {
+      const epoch = lifecycleEpoch;
+      if (stopRequested || (await chrome.storage[AREA].get(PAUSED))[PAUSED]) return { active: false };
       const s = await state();
       if (!s || sender.tab?.id !== s.tabId) return { active: false };
-      return { active: await isActive(s, msg.id) };
+      const active = await isActive(s, msg.id);
+      return { active: active && epoch === lifecycleEpoch && !stopRequested && !(await chrome.storage[AREA].get(PAUSED))[PAUSED] };
     }
-    if (msg?.type === 'PAIR') {
+    if (msg?.type === 'RECONNECT' && !sender.tab) {
+      const epoch = ++lifecycleEpoch;
+      await checkTab(msg.tabId);
+      if (fixedExtension()) {
+        const page = await checkTab(msg.tabId);
+        const binding = await post('bind', undefined);
+        const host = await post('state', binding.token);
+        const previous = await state();
+        if (host.busy && host.delivered !== false && previous?.tabId !== msg.tabId) throw new Error('A Gemini task is running; do not change its tab.');
+        if (page.busy || (previous?.tabId !== msg.tabId && page.composerEmpty !== true)) throw new Error('Choose an idle Gemini tab with an empty composer.');
+        await setState({ token: binding.token, tabId: msg.tabId, fixed: true, pairedAt: previous?.pairedAt ?? Date.now() }, epoch, true);
+        await startPolling();
+        return { ok: true };
+      }
+      const saved = await state() || (await chrome.storage[AREA].get(PAIR_MEMORY))[PAIR_MEMORY];
+      if (!/^[0-9a-f]{64}$/i.test(saved?.token || '')) throw new Error('No saved session credential. Generate a new pairing code in DSH and paste it below.');
+      // /status rotates the credential. Reconnect validates the saved session with /state,
+      // never exchanges the consumed original code or silently rotates an active task's token.
+      const host = await post('state', saved.token, {});
+      if (host.busy && saved.tabId !== msg.tabId) throw new Error('A Gemini task is running in the paired tab. Wait for it to finish before reconnecting another tab.');
+      await setState({ token: saved.token, tabId: msg.tabId, pairedAt: saved.pairedAt }, epoch, true);
+      await startPolling(); return { ok: true };
+    }
+    if (msg?.type === 'PAIR' && !sender.tab) {
+      if (fixedExtension()) throw new Error('This version uses fixed local binding. Run /gemini-on in DSH; no pairing code is needed.');
+      const epoch = ++lifecycleEpoch;
       const pairingCode = String(msg.token || '').trim();
       const tabId = msg.tabId;
-      if (!pairingCode || !Number.isInteger(tabId)) throw new Error('Pairing code and active tab are required.');
-      const tab = await chrome.tabs.get(tabId);
-      if (!tab.url || !/^https:\/\/gemini\.google\.com\//.test(tab.url)) throw new Error('Select an active gemini.google.com tab first.');
+      if (!/^[0-9a-f]{64}$/i.test(pairingCode)) throw new Error('A 64-character pairing code is required.');
+      await checkTab(tabId);
       const result = await post('status', pairingCode, {});
       if (result?.ok !== true || typeof result.token !== 'string' || !/^[0-9a-f]{64}$/i.test(result.token)) throw new Error('Pair validation did not return a valid session token.');
-      await setState({ token: result.token, tabId, pairedAt: Date.now() });
+      await setState({ token: result.token, tabId, pairedAt: Date.now() }, epoch, true);
       await startPolling(); return { ok: true };
     }
     if (msg?.type === 'DISCONNECT' && !sender.tab) {
-      const s = await state();
-      await clearState();
+      ++lifecycleEpoch;
+      stopRequested = true;
+      let s;
+      await mutateStorage(async () => {
+        s = await state() || (await chrome.storage[AREA].get(PAIR_MEMORY))[PAIR_MEMORY];
+        await chrome.storage[AREA].set({ [PAUSED]: true });
+        await chrome.storage[AREA].remove(KEY);
+        await chrome.storage[AREA].remove(PAIR_MEMORY);
+      });
       await chrome.alarms.clear(ALARM);
-      if (s) await post('disconnect', s.token, {}, 3000).catch(() => {});
-      return { ok: true };
+      let hostRevoked = false;
+      if (s) {
+        try { await post('disconnect', s.token, {}, 3000); hostRevoked = true; }
+        catch { /* local pause is durable; the popup must disclose remote uncertainty */ }
+      }
+      return { ok: true, hostRevoked };
     }
     if (msg?.type === 'STATE') return await status(msg.tabId);
     if (msg?.type === 'CONTENT_JOB') {
+      const epoch = lifecycleEpoch;
+      if (stopRequested || (await chrome.storage[AREA].get(PAUSED))[PAUSED]) throw new Error('Automatic connection is stopped; result discarded.');
       const s = await state();
       if (!s || sender.tab?.id !== s.tabId) throw new Error('This tab is not paired.');
       if (!(await isActive(s, msg.payload?.id))) throw new Error('Task is no longer active; result discarded.');
+      assertCurrent(epoch);
+      if (stopRequested || (await chrome.storage[AREA].get(PAUSED))[PAUSED]) throw new Error('Automatic connection is stopped; result discarded.');
       return await post('result', s.token, msg.payload);
     }
     throw new Error('Unsupported request.');
@@ -121,5 +283,16 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   return true;
 });
 chrome.runtime.onStartup.addListener(() => { void startPolling(); });
-chrome.runtime.onInstalled.addListener(() => { void startPolling(); });
-chrome.tabs.onRemoved.addListener(async id => { const s = await state(); if (s?.tabId === id) { await clearState(); await chrome.alarms.clear(ALARM); } });
+// After an unpacked reload the extension id stays the same, so a saved pairing resumes by itself;
+// only uninstalling and re-adding (or reloading) with changed sources gives a new origin.
+chrome.runtime.onInstalled.addListener(details => {
+  if (details.reason === 'update' || details.reason === 'install') void startPolling();
+});
+chrome.tabs.onRemoved.addListener(async id => {
+  const s = await state();
+  if (s?.tabId === id) {
+    await clearState();
+    if (!fixedExtension()) await chrome.alarms.clear(ALARM);
+    // Fixed mode keeps its alarm and credential; the next open Gemini tab reconnects.
+  }
+});

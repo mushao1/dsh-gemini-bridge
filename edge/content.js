@@ -7,15 +7,17 @@ async function checkJob(id) {
   const result = await chrome.runtime.sendMessage({ type: 'CHECK_JOB', id });
   return result?.active === true;
 }
-function pollVisibleTab() {
-  if (document.visibilityState !== 'visible' || pollInFlight) return;
+function pollTab() {
+  if (pollInFlight) return;
   pollInFlight = true;
-  chrome.runtime.sendMessage({ type: 'POLL' }).catch(() => {}).finally(() => { pollInFlight = false; });
+  try {
+    chrome.runtime.sendMessage({ type: 'POLL' }).catch(() => {}).finally(() => { pollInFlight = false; });
+  } catch { pollInFlight = false; /* old content script after an extension reload; refresh the page */ }
 }
-// MV3 alarms have coarse timing; a visible Gemini tab gives near-real-time polling.
-document.addEventListener('visibilitychange', pollVisibleTab);
-setInterval(pollVisibleTab, 4000);
-setTimeout(pollVisibleTab, 1500);
+// Poll in the background too. MV3 alarms remain the fallback if Edge throttles page timers.
+document.addEventListener('visibilitychange', pollTab);
+setInterval(pollTab, 4000);
+setTimeout(pollTab, 1500);
 function firstVisible(selectors) {
   for (const selector of selectors) {
     const el = [...document.querySelectorAll(selector)].find(x => x.isConnected && x.getClientRects().length && !x.closest('[aria-hidden="true"]'));
@@ -24,7 +26,12 @@ function firstVisible(selectors) {
   return null;
 }
 function textOf(el) { return (el?.innerText || el?.textContent || '').trim(); }
+const stopSelectors = ['button[aria-label*="Stop" i]', 'button[data-tooltip*="Stop" i]', 'button[aria-label*="停止"]'];
+function pageGenerating() { return !!firstVisible(stopSelectors); }
 function composerText(el) { return el?.tagName === 'TEXTAREA' ? el.value : textOf(el); }
+// Gemini's rich-text editor may serialize inserted line breaks as separate block nodes,
+// yielding different whitespace from the source prompt even when the visible text matches.
+function comparableText(value) { return String(value).replace(/[\u200b\u200c\u200d\ufeff]/gu, '').replace(/\u00a0/gu, ' ').replace(/\s+/gu, ' ').trim(); }
 function composerRoot(box) {
   return box.closest('form, input-area-v2, .input-area-container') || box.closest('rich-textarea')?.parentElement || box.parentElement;
 }
@@ -33,11 +40,56 @@ function findSendButton(box) {
   if (!root) return null;
   // Restrict to this composer and known localized send labels; avoid unrelated page buttons.
   const words = /(?:\b(?:send|submit|enviar|senden|envoyer|invia|отправить)\b|发送|傳送|送出|送信|보내기)/i;
-  const candidates = [...root.querySelectorAll('button')].filter(b => b.isConnected && b.getClientRects().length && !b.disabled && b.getAttribute('aria-disabled') !== 'true');
-  return candidates.find(b => {
-    const label = [b.getAttribute('aria-label'), b.getAttribute('data-tooltip'), b.getAttribute('title'), b.innerText].filter(Boolean).join(' ');
-    return words.test(label);
-  }) || null;
+  const usable = b => b.isConnected && b.getClientRects().length && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+  const label = b => [b.getAttribute('aria-label'), b.getAttribute('data-tooltip'), b.getAttribute('title'), b.getAttribute('mattooltip'), b.innerText].filter(Boolean).join(' ');
+  // Scope = the composer's own container: the input area, or its immediate parent (where the icon
+  // buttons live in current builds). A broader containing card is the last resort only.
+  const scopes = [root];
+  const card = root.closest('input-area-v2, .input-area-container, form')?.parentElement;
+  if (card && card !== root) scopes.push(card);
+  for (const scope of scopes) {
+    const buttons = [...scope.querySelectorAll('button')].filter(usable);
+    const named = buttons.find(b => words.test(label(b)));
+    if (named) return named;
+  }
+  // Only a positively identified send icon is safe. Never click an arbitrary last button
+  // (it may be the microphone or attachment action, especially in a background tab).
+  for (const scope of scopes) {
+    const candidate = [...scope.querySelectorAll('button')].filter(usable).find(button => {
+      const icon = button.querySelector('mat-icon, .material-icons, .google-symbols');
+      return /^(send|send_message|arrow_upward)$/i.test(textOf(icon));
+    });
+    if (candidate) return candidate;
+  }
+  return null;
+}
+/**
+ * Text this adapter itself left behind in the composer (an earlier attempt inserted the prompt but
+ * never clicked send). Anything a person typed returns undefined and is never touched.
+ */
+let rememberedDraft;
+function ownDraftText(box) {
+  const text = composerText(box);
+  // A marker alone is not ownership evidence. After a page refresh, leave any leftover
+  // draft for the user to clear; only reclaim text this instance actually inserted.
+  return text && rememberedDraft !== undefined && comparableText(text) === comparableText(rememberedDraft) ? text : undefined;
+}
+function clearComposer(box) {
+  box.focus();
+  if (box.tagName === 'TEXTAREA') {
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+    if (!setter) throw new Error('Textarea adapter unavailable.');
+    setter.call(box, '');
+  } else {
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(box);
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    document.execCommand('delete');
+  }
+  box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+  rememberedDraft = undefined;
 }
 let activeRun = false;
 async function run(job) {
@@ -48,8 +100,15 @@ async function run(job) {
     const prompt = typeof job?.prompt === 'string' ? job.prompt.trim() : '';
     if (!prompt || prompt.length > 20000) throw new Error('Prompt is empty or exceeds 20,000 characters.');
     if (!(await checkJob(job.id))) throw new Error('Task is no longer active; refusing submission.');
-    const box = firstVisible(composerSelectors);
+    let box = firstVisible(composerSelectors);
+    if (box && composerText(box) && ownDraftText(box) !== undefined) {
+      // A previous attempt left this adapter's own text behind (failed click); clear just that.
+      clearComposer(box);
+      await wait(200);
+      box = firstVisible(composerSelectors) || box;
+    }
     if (!box || composerText(box)) throw new Error('Composer unavailable or not empty; refusing to overwrite existing draft.');
+    if (pageGenerating()) throw new Error('Gemini is already generating a response; wait before sending another question.');
     // Only a newly-created model-response is eligible; ignore other message-content nodes.
     const before = new Set(document.querySelectorAll('model-response'));
     box.focus();
@@ -70,14 +129,17 @@ async function run(job) {
       box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: prompt }));
     }
     await wait(300);
-    if (composerText(box) !== prompt) throw new Error('Could not verify the inserted prompt; draft left untouched and task not sent.');
+    if (comparableText(composerText(box)) !== comparableText(prompt)) throw new Error('Could not verify the inserted prompt; draft left untouched and task not sent.');
+    rememberedDraft = prompt;
     const button = findSendButton(box);
     if (!button) throw new Error('Localized send button not found within this composer; task not sent and draft left untouched.');
     if (!(await checkJob(job.id))) throw new Error('Task is no longer active; prompt not sent and draft left untouched.');
     // Revalidate immediately before clicking in case UI state changed during authorization.
-    if (!button.isConnected || button.disabled || button.getAttribute('aria-disabled') === 'true' || !box.isConnected || composerText(box) !== prompt) throw new Error('Composer changed before submission; task not sent and draft left untouched.');
+    if (!button.isConnected || button.disabled || button.getAttribute('aria-disabled') === 'true' || !box.isConnected || comparableText(composerText(box)) !== comparableText(prompt)) throw new Error('Composer changed before submission; task not sent and draft left untouched.');
+    if (pageGenerating()) throw new Error('Gemini started generating before submission; task not sent.');
     button.click();
-    const deadline = Date.now() + 100000;
+    // Gemini may queue or think for longer than 100 seconds before rendering its reply.
+    const deadline = Date.now() + 300000;
     let lastCheck = Date.now();
     let responseNode = null;
     let previousText = '';
@@ -98,16 +160,42 @@ async function run(job) {
         stableSince = Date.now();
         continue;
       }
-      const stop = document.querySelector('button[aria-label*="Stop" i],button[data-tooltip*="Stop" i],button[aria-label*="停止"],button[aria-label*="停止生成"]');
+      const stop = pageGenerating();
       const boxNow = firstVisible(composerSelectors);
       if (Date.now() - stableSince >= 1800 && !stop && boxNow && !composerText(boxNow)) return { id: job.id, answer: answer.slice(-50000) };
     }
-    throw new Error(responseNode ? 'Response did not settle within 100 seconds.' : 'No new model response observed within 100 seconds.');
+    throw new Error(responseNode ? 'Response did not settle within 5 minutes. Check the Gemini tab; the question will not be resubmitted automatically.' : 'No new model response observed within 5 minutes. Check whether Gemini is still waiting or showing an error; the question will not be resubmitted automatically.');
   } finally { activeRun = false; }
 }
+async function reportResult(payload) {
+  let failure;
+  // Retry uploading only the same result, never rerun Gemini or convert an answer into an
+  // error payload after a lost acknowledgement. /result treats a duplicate as stale/409.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const result = await chrome.runtime.sendMessage({ type: 'CONTENT_JOB', payload });
+      if (result?.error) throw new Error(result.error);
+      if (result?.ok !== true) throw new Error('No acknowledgement for task result.');
+      return result;
+    } catch (error) {
+      failure = error;
+      if (/no longer active|not paired|No matching delivered task/i.test(error.message)) break;
+      if (attempt < 2) await wait(500 * (attempt + 1));
+    }
+  }
+  throw failure;
+}
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+  if (msg?.type === 'PING') {
+    const box = firstVisible(composerSelectors);
+    reply({ ready: true, version: '0.1.3', busy: activeRun || pageGenerating(), composerEmpty: !!box && !composerText(box) });
+    return;
+  }
+  if (msg?.type === 'ARE_YOU_VISIBLE') { reply({ visible: document.visibilityState === 'visible' }); return; }
   if (msg?.type !== 'RUN_JOB') return;
   if (activeRun) { reply({ error: 'Another Gemini task is already running.' }); return; }
-  run(msg.job).then(payload => chrome.runtime.sendMessage({ type: 'CONTENT_JOB', payload })).catch(error => chrome.runtime.sendMessage({ type: 'CONTENT_JOB', payload: { id: msg.job?.id, error: error.message } })).then(reply).catch(() => reply({ error: 'Could not report task result.' }));
+  // Separate page execution from delivery: a result-upload failure must not submit twice.
+  run(msg.job).catch(error => ({ id: msg.job?.id, error: error.message }))
+    .then(reportResult).then(reply).catch(error => reply({ error: `Could not report task result: ${error.message}` }));
   return true;
 });

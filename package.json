@@ -1,11 +1,11 @@
 {
   "name": "@local/dsh-gemini-bridge",
-  "version": "0.1.0",
+  "version": "0.1.6",
   "private": true,
   "type": "module",
-  "description": "DSH Gemini bridge with composer buttons and proactive model consultation through a paired Edge tab.",
+  "description": "Single-user DSH Gemini bridge with fixed local binding, automatic tab recovery and remembered on/off controls.",
   "exports": { ".": "./index.js", "./client": "./client.js", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },
-  "files": ["index.js", "client.js", "cordis.patch.yml", "locale", "icon.svg", "edge"],
+  "files": ["index.js", "fixed-binding.js", "collaboration.js", "client.js", "cordis.patch.yml", "locale", "icon.svg", "edge"],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": { "platform": "web", "immediately": true, "inject": ["@deepseek-ai/dsh-client-ui-conversation"] }

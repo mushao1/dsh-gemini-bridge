@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "DSH Gemini bridge",
-    "description": "Composer buttons pair an Edge Gemini tab, authorize proactive model consultation, disable the bridge, or send a focused question. Only after explicit enablement can the model proactively consult Gemini when useful. Load the unpacked Edge extension; independently verify important claims."
+    "description": "Single-user local binding: the pinned Edge extension automatically connects Gemini without codes and resumes after restarts. The requested local mode initially enables consultation; saved off and revocation states take priority. Questions go to Google; no cookies are read. Not isolation against malicious local programs. Independently verify important claims."
   }
 }

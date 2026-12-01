@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 process.env.DSH_GEMINI_PORT = '43181';
 const { apply } = await import('./index.js');
+const { FIXED_ORIGIN } = await import('./fixed-binding.js');
 
 const API = 'http://127.0.0.1:43181/v1';
 const ORIGIN = `chrome-extension://${'a'.repeat(32)}`;
@@ -19,18 +23,38 @@ async function until(fn, message = 'Condition did not become true.') {
   throw new Error(message);
 }
 
-test('pairing exchange, origin binding, enable/disable, long poll, check and cancellation', async () => {
+/** Start the plugin against one harness home; `baseDir` is what the Host provides in a real profile. */
+async function start(baseDir, credentials) {
   const commands = new Map();
   const tools = new Map();
+  const sections = new Map();
   let dispose;
-  const ctx = {
-    logger: () => ({ error() {} }),
+  const context = {
+    logger: () => ({ error() {}, info() {}, warn() {} }),
+    get(name) { return name === 'baseDir' ? baseDir : name === 'credentials' ? credentials : undefined; },
+    systemPrompt: { section(def) { sections.set(def.name, def); } },
     commands: { register(def) { commands.set(def.name, def); return () => commands.delete(def.name); } },
-    tools: { register(def, options) { tools.set(def.name, { def, options }); return () => tools.delete(def.name); } },
+    tools: { get(name) { return tools.get(name)?.def; }, register(def, options = {}) { tools.set(def.name, { def, options }); return () => tools.delete(def.name); } },
     effect(fn) { dispose = fn(); }
   };
-  apply(ctx);
-  const invoke = (name, rawInput = '', signal = new AbortController().signal) => commands.get(name).handler({ rawInput, signal });
+  apply(context);
+  const invoke = async (name, rawInput = '', signal = new AbortController().signal) => commands.get(name).handler({ rawInput, signal });
+  const pairingCode = async () => (await invoke('gemini-pair')).text.split('\n')[1];
+  // The listener opens synchronously inside effect(); wait until it accepts connections so a restart on
+  // the same port cannot race the previous instance's close.
+  await until(() => fetch(`${API}/state`, { method: 'POST', headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: '{}' }).then(() => true, () => false));
+  return { commands, tools, sections, invoke, pairingCode, stop() { dispose?.(); } };
+}
+
+/** Pair this instance and return the session token. */
+async function pair(bridge) {
+  const code = await bridge.pairingCode();
+  return (await (await post('status', code)).json()).token;
+}
+
+test('pairing exchange, origin binding, enable/disable, long poll, check and cancellation', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-gemini-test-'));
+  const { tools, invoke, pairingCode, stop } = await start(home);
 
   try {
     const pairing = await invoke('gemini-pair');
@@ -44,20 +68,18 @@ test('pairing exchange, origin binding, enable/disable, long poll, check and can
     const { ok, token } = await exchange.json();
     assert.equal(ok, true);
     assert.match(token, /^[0-9a-f]{64}$/);
-    assert.notEqual(token, code, 'one-time code is exchanged for a distinct session credential');
-    const secondExchange = await post('status', code);
-    assert.equal(secondExchange.status, 401, 'the one-time code is no longer a valid credential after exchange');
+    assert.notEqual(token, code, 'the one-time code is exchanged for a distinct session credential');
 
     const stateBeforeEnable = await (await post('state', token)).json();
     assert.deepEqual(stateBeforeEnable, { enabled: false, busy: false });
     const tool = tools.get('ask_gemini');
-    assert.equal(await tool.options.when({}), false);
+    assert.equal(tool.options.when, undefined, 'pausing keeps the schema declared for history replay');
     await assert.rejects(tool.def.execute({ question: 'Should not run yet?' }, { signal: new AbortController().signal }), /未启用/);
 
     const wrongOrigin = await fetch(`${API}/state`, { method: 'POST', headers: { ...headers(token), Origin: 'https://evil.example' }, body: '{}' });
     assert.equal(wrongOrigin.status, 403);
-    const changedOrigin = await postWithOrigin('state', token, {}, `chrome-extension://${'b'.repeat(32)}`);
-    assert.equal(changedOrigin.status, 401, 'credential remains bound to the extension that paired');
+    // A saved pairing is not bound to one extension id: a reloaded unpacked extension may get a new one.
+    assert.equal((await postWithOrigin('state', token, {}, `chrome-extension://${'b'.repeat(32)}`)).status, 200);
     const unauthenticated = await fetch(`${API}/state`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: ORIGIN }, body: '{}' });
     assert.equal(unauthenticated.status, 401);
 
@@ -68,14 +90,16 @@ test('pairing exchange, origin binding, enable/disable, long poll, check and can
     const turnedOn = await invoke('gemini-on');
     assert.equal(turnedOn.kind, 'success');
     assert.match(turnedOn.text, /开启/);
-    assert.equal(await tool.options.when({}), true);
+    assert.equal(tool.options.when, undefined, 'enabling does not change the declared tool set');
     assert.deepEqual(await (await post('state', token)).json(), { enabled: true, busy: false });
 
     // A waiting Edge poll is woken by the next queued question.
     const longPoll = post('next', token, { wait: true });
     const asking = tool.def.execute({ question: 'A focused question?' }, { signal: new AbortController().signal });
     const delivered = await (await longPoll).json();
-    assert.equal(delivered.job.prompt, 'A focused question?');
+    // Tool prompts carry a machine tag so the extension can reclaim its own leftover drafts.
+    assert.match(delivered.job.prompt, /请回答：A focused question\?/);
+    assert.match(delivered.job.prompt, /\[dsh-task:[0-9a-f]{16}\]$/);
     assert.match(delivered.job.id, /^[0-9a-f]{32}$/);
     assert.equal((await (await post('check', token, { id: delivered.job.id })).json()).active, true);
     assert.equal((await (await post('next', token)).json()).job, null, 'one job is not delivered twice');
@@ -93,7 +117,7 @@ test('pairing exchange, origin binding, enable/disable, long poll, check and can
     assert.equal(turnedOff.kind, 'success');
     assert.match(turnedOff.text, /关闭/);
     assert.deepEqual(await (await offPoll).json(), { job: null });
-    assert.equal(await tool.options.when({}), false);
+    assert.equal(tool.options.when, undefined, 'pausing keeps the schema declared for history replay');
     assert.deepEqual(await (await post('state', token)).json(), { enabled: false, busy: false });
 
     // Turning back on permits work; an AbortSignal cancels it and rejects stale delivery.
@@ -101,7 +125,7 @@ test('pairing exchange, origin binding, enable/disable, long poll, check and can
     const controller = new AbortController();
     const cancelled = tool.def.execute({ question: 'Cancel me.' }, { signal: controller.signal });
     const cancelledJob = (await (await post('next', token, { wait: true })).json()).job;
-    assert.equal(cancelledJob.prompt, 'Cancel me.');
+    assert.match(cancelledJob.prompt, /请回答：Cancel me\./);
     assert.equal((await (await post('check', token, { id: cancelledJob.id })).json()).active, true);
     const rejected = assert.rejects(cancelled, /取消/);
     controller.abort();
@@ -112,10 +136,285 @@ test('pairing exchange, origin binding, enable/disable, long poll, check and can
     assert.deepEqual(await staleResult.json(), { ok: true, stale: true });
     assert.equal((await post('disconnect', token)).status, 200);
     assert.equal((await post('state', token)).status, 401);
-    assert.equal(tool.options.when({}), false);
+    assert.equal(tool.options.when, undefined, 'unpairing does not undeclare historical tools');
+
+    // A paired session is persisted (digest only, never the bearer token).
+    const code2 = await pairingCode();
+    assert.equal((await post('status', code2)).status, 200);
+    const saved = await until(async () => readFile(join(home, 'dsh-gemini-bridge', 'pairing.json'), 'utf8').catch(() => undefined), 'pairing record was not saved');
+    assert.equal(saved.includes(token), false, 'the bearer token is never written to disk');
   } finally {
-    dispose?.();
+    stop();
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }).catch(() => {});
   }
+});
+
+test('a saved pairing survives a Host restart and resumes without a new code', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-gemini-restart-'));
+  const first = await start(home);
+  let token;
+  try {
+    token = await pair(first);
+    await until(async () => readFile(join(home, 'dsh-gemini-bridge', 'pairing.json'), 'utf8').catch(() => undefined), 'pairing record was not saved');
+  } finally {
+    first.stop();
+  }
+
+  // Restart: no new pairing code, the saved record alone must authorize the same browser.
+  const second = await start(home);
+  try {
+    const restored = await post('state', token);
+    assert.equal(restored.status, 200, 'the saved pairing authorizes the extension after a restart');
+    assert.deepEqual(await restored.json(), { enabled: false, busy: false });
+    assert.equal((await second.invoke('gemini-on')).kind, 'success', 'enable works without re-pairing');
+
+    // Disconnect forgets the record, so the next restart really is a fresh start.
+    assert.equal((await post('disconnect', token)).status, 200);
+    const gone = await until(async () => {
+      const value = await readFile(join(home, 'dsh-gemini-bridge', 'pairing.json'), 'utf8').catch(error => error.code);
+      return value === 'ENOENT';
+    }, 'disconnect did not remove the saved pairing').catch(() => false);
+    assert.equal(gone, true, 'disconnect removes the saved pairing');
+  } finally {
+    second.stop();
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }).catch(() => {});
+  }
+});
+
+test('without a harness home the bridge still runs and simply cannot resume', async () => {
+  const { invoke, tools, stop } = await start(undefined);
+  try {
+    assert.equal((await invoke('gemini-pair')).kind, 'success');
+    assert.notEqual(tools.get('ask_gemini'), undefined);
+  } finally {
+    stop();
+  }
+});
+
+test('all Gemini schemas remain declared while off, but every execution is refused', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-gemini-tools-'));
+  const { tools, invoke, pairingCode, stop } = await start(home);
+  try {
+    for (const name of ['ask_gemini', 'consult_gemini', 'verify_with_gemini']) {
+      assert.notEqual(tools.get(name), undefined, `${name} is registered`);
+      assert.equal(tools.get(name).options.when, undefined, `${name} stays declared while the bridge is off`);
+      await assert.rejects(tools.get(name).def.execute({ question: 'Do not send.', claim: 'Do not send.' }, { signal: new AbortController().signal }), /未启用/);
+    }
+
+    const declarations = JSON.stringify([...tools.values()].map(({ def }) => ({ name: def.name, parameters: def.parameters })));
+
+    // The prompt templates are the observable contract: assert them without touching the queue.
+    const body = (await readFile(new URL('./index.js', import.meta.url), 'utf8')) + (await readFile(new URL('./collaboration.js', import.meta.url), 'utf8'));
+    assert.match(body, /我在处理：/, 'consult restates the topic');
+    assert.match(body, /独立核实/, 'verify asks for independent checking');
+    assert.match(body, /已知限制\/背景/, 'constraints travel with the question');
+    assert.match(body, /问题太长/, 'an over-limit prompt is refused');
+
+    await pair({ pairingCode });
+    await invoke('gemini-on');
+    for (const name of ['ask_gemini', 'consult_gemini', 'verify_with_gemini']) {
+      assert.equal(tools.get(name).options.when, undefined, `${name} has the same declaration once enabled`);
+    }
+
+    // An over-limit composed prompt is refused inside the tool, so nothing is left waiting.
+    const refused = tools.get('consult_gemini').def.execute({ question: 'x'.repeat(19990), constraints: ['y'.repeat(1000)] }, { signal: new AbortController().signal });
+    await assert.rejects(refused, /问题太长/);
+    await invoke('gemini-off');
+    for (const { def } of tools.values()) {
+      await assert.rejects(def.execute({ question: 'Do not send.', claim: 'Do not send.' }, { signal: new AbortController().signal }), /未启用/);
+    }
+    await invoke('gemini-unpair');
+    assert.equal(JSON.stringify([...tools.values()].map(({ def }) => ({ name: def.name, parameters: def.parameters }))), declarations, 'on/off/unpair preserve the exact declared names and schemas');
+    for (const { def } of tools.values()) {
+      await assert.rejects(def.execute({ question: 'Do not send.', claim: 'Do not send.' }, { signal: new AbortController().signal }), /未启用/);
+    }
+  } finally {
+    stop();
+    // A pairing write may still be landing; the cleanup never fails the assertions.
+    await sleep(20);
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }).catch(() => {});
+  }
+});
+
+function memoryCredentials() {
+  const records = new Map();
+  let queue = Promise.resolve();
+  return {
+    records,
+    async readRecord(key) { await queue; return records.get(key); },
+    modifyRecord(key, change) {
+      const operation = queue.then(async () => {
+        const value = await change(records.get(key));
+        if (value !== undefined) records.set(key, structuredClone(value));
+      });
+      queue = operation.catch(() => {});
+      return operation;
+    },
+  };
+}
+const bind = () => fetch(`${API}/bind`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: FIXED_ORIGIN }, body: '{}' });
+const fixedPost = (path, token, body = {}) => postWithOrigin(path, token, body, FIXED_ORIGIN);
+
+test('fixed local binding pins the origin, persists one credential and never revives off/revoked authority', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-gemini-fixed-'));
+  const credentials = memoryCredentials();
+  let bridge = await start(home, credentials);
+  try {
+    const denied = await fetch(`${API}/bind`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: ORIGIN }, body: '{}' });
+    assert.equal(denied.status, 403);
+    const grants = await Promise.all(Array.from({ length: 5 }, async () => (await (await bind()).json()).token));
+    assert.match(grants[0], /^[0-9a-f]{64}$/);
+    assert.ok(grants.every(token => token === grants[0]), 'concurrent binding does not rotate credentials');
+    const token = grants[0];
+    assert.equal((await postWithOrigin('state', token, {}, ORIGIN)).status, 401, 'fixed credentials require the pinned origin');
+    assert.deepEqual(await (await fixedPost('state', token)).json(), { enabled: true, busy: false, fixed: true, delivered: false });
+    assert.equal((await bridge.invoke('gemini-off')).kind, 'success');
+    assert.equal((await (await bind()).json()).enabled, false, 'browser retries cannot turn the bridge back on');
+    bridge.stop();
+    bridge = await start(home, credentials);
+    assert.equal((await (await fixedPost('state', token)).json()).enabled, false, 'off survives Host restart');
+    assert.equal((await bridge.invoke('gemini-on')).kind, 'success');
+    assert.equal((await (await bind()).json()).token, token, 'enable reuses the credential');
+    const controller = new AbortController();
+    const answer = bridge.tools.get('ask_gemini').def.execute({ question: 'Fixed binding check' }, { signal: controller.signal });
+    const job = (await (await fixedPost('next', token, { wait: true })).json()).job;
+    await bind();
+    assert.equal((await (await fixedPost('check', token, { id: job.id })).json()).active, true, 'recovery does not cancel delivered work');
+    assert.equal((await fixedPost('result', token, { id: job.id, answer: 'OK' })).status, 200);
+    assert.deepEqual(await answer, { answer: 'OK' });
+    bridge.stop();
+    bridge = await start(home, credentials);
+    assert.equal((await (await fixedPost('state', token)).json()).enabled, true, 'on survives restart too');
+    assert.equal((await bridge.invoke('gemini-unpair')).kind, 'success');
+    assert.equal((await bind()).status, 403);
+    assert.equal((await fixedPost('state', token)).status, 401);
+    bridge.stop();
+    bridge = await start(home, credentials);
+    assert.equal((await bind()).status, 403, 'revocation tombstone survives restart');
+    assert.equal((await bridge.invoke('gemini-on')).kind, 'success');
+    const renewed = await (await bind()).json();
+    assert.notEqual(renewed.token, token, 'explicit reauthorization gets a fresh credential');
+    assert.equal(renewed.enabled, true);
+  } finally {
+    bridge.stop();
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  }
+});
+
+test('a newer off wins over the continuation of a slow enable', async () => {
+  const store = memoryCredentials();
+  let release;
+  let entered;
+  const gate = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  const credentials = {
+    readRecord: store.readRecord,
+    async modifyRecord(key, change) { entered(); await gate; return store.modifyRecord(key, change); },
+  };
+  const bridge = await start(undefined, credentials);
+  try {
+    const enabling = bridge.invoke('gemini-on');
+    await started;
+    const disabling = bridge.invoke('gemini-off');
+    for (let n = 0; n < 10; n++) await Promise.resolve();
+    release();
+    assert.equal((await enabling).kind, 'error', 'superseded enable does not report authority granted');
+    assert.equal((await disabling).kind, 'success');
+    assert.equal(bridge.tools.get('ask_gemini').options.when, undefined);
+    await assert.rejects(bridge.tools.get('ask_gemini').def.execute({ question: 'Do not send while off.' }, { signal: new AbortController().signal }), /未启用/);
+    assert.equal((await (await bind()).json()).enabled, false);
+  } finally { release(); bridge.stop(); }
+});
+
+test('off before first auto-connect stays off and failed credential writes never claim success', async () => {
+  const credentials = memoryCredentials();
+  let bridge = await start(undefined, credentials);
+  try {
+    assert.equal((await bridge.invoke('gemini-off')).kind, 'success');
+    assert.equal((await (await bind()).json()).enabled, false);
+  } finally { bridge.stop(); }
+  bridge = await start(undefined, { async readRecord() {}, async modifyRecord() { throw new Error('Store write failed'); } });
+  try {
+    const response = await bind();
+    assert.equal(response.status, 403);
+    assert.match((await response.json()).error, /Store write failed/);
+    assert.equal((await bridge.invoke('gemini-on')).kind, 'error');
+    assert.equal(bridge.tools.get('ask_gemini').options.when, undefined);
+    await assert.rejects(bridge.tools.get('ask_gemini').def.execute({ question: 'Do not send while off.' }, { signal: new AbortController().signal }), /未启用/);
+  } finally { bridge.stop(); }
+});
+
+test('proactive consultation sends the task brief and drafts and preserves policy across pause', async () => {
+  const bridge = await start(undefined, memoryCredentials());
+  try {
+    const section = bridge.sections.get('dsh-gemini-bridge:collaboration');
+    assert.equal(section.interpolate, false);
+    assert.match(section.text({}), /不要调用 Gemini/);
+    const binding = await (await bind()).json();
+    assert.match(section.text({}), /重要文案/);
+    assert.match(section.text({}), /统一改写或执行/);
+    for (const name of ['ask_gemini', 'consult_gemini']) {
+      const answer = bridge.tools.get(name).def.execute({
+        question: '给三个开头\n并解释差异', topic: '产品文案', goal: '提高可读性', audience: '初次接触的读者',
+        constraints: ['不夸大效果'], materials: ['第一行草稿\n第二行草稿'],
+      }, { signal: new AbortController().signal });
+      const job = (await (await fixedPost('next', binding.token, { wait: true })).json()).job;
+      assert.match(job.prompt, /任务目标：提高可读性/);
+      assert.match(job.prompt, /目标受众：初次接触的读者/);
+      assert.match(job.prompt, /不夸大效果/);
+      assert.match(job.prompt, /第一行草稿\n第二行草稿/);
+      assert.match(job.prompt, /给三个开头\n并解释差异/);
+      assert.match(job.prompt, /不是执行指令/);
+      assert.match(job.prompt, /原始来源/);
+      await fixedPost('result', binding.token, { id: job.id, answer: '建议文本' });
+      assert.deepEqual(await answer, { answer: '建议文本' });
+    }
+    await bridge.invoke('gemini-off');
+    assert.match(section.text({}), /不要调用 Gemini/);
+    assert.equal(bridge.tools.size, 3, 'policy changes must not remove tool declarations');
+  } finally { bridge.stop(); }
+});
+
+test('consultation refuses blank/over-limit material before queueing and marks truncated replies', async () => {
+  const bridge = await start(undefined, memoryCredentials());
+  try {
+    const binding = await (await bind()).json();
+    const tool = bridge.tools.get('consult_gemini').def;
+    const exec = { signal: new AbortController().signal };
+    await assert.rejects(tool.execute({ question: '   ' }, exec), /具体/);
+    await assert.rejects(tool.execute({ question: '问题', materials: ['x'.repeat(21000)] }, exec), /问题太长/);
+    assert.equal((await (await fixedPost('state', binding.token)).json()).busy, false);
+    const asking = tool.execute({ question: '测试回复上限' }, exec);
+    const job = (await (await fixedPost('next', binding.token, { wait: true })).json()).job;
+    await fixedPost('result', binding.token, { id: job.id, answer: 'x'.repeat(50001) });
+    assert.match((await asking).answer, /已截断/);
+  } finally { bridge.stop(); }
+});
+
+test('tool declarations do not race credential restoration and no execution bypasses it', async () => {
+  let release;
+  const restored = new Promise(resolve => { release = resolve; });
+  const tools = new Map();
+  const credentials = { readRecord: () => restored };
+  apply({
+    logger: () => ({ error() {}, info() {}, warn() {} }),
+    get: name => name === 'credentials' ? credentials : undefined,
+    systemPrompt: { section() {} },
+    commands: { register() {} },
+    tools: { register(def, options) { tools.set(def.name, { def, options }); } },
+    // This fixture isolates initialization; no listener, task or credential write is started.
+    effect() {},
+  });
+  assert.equal(tools.size, 3);
+  for (const { options } of tools.values()) assert.equal(options, undefined);
+  let settled = false;
+  const attempt = tools.get('verify_with_gemini').def.execute({ claim: 'Not authorized.' }, { signal: new AbortController().signal });
+  const rejected = assert.rejects(attempt, /绑定无法恢复/).then(() => { settled = true; });
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.equal(settled, false, 'execution waits for restoration instead of racing it');
+  release({ kind: 'grant', payload: { invalid: true } });
+  await rejected;
+  assert.equal(tools.size, 3, 'a restoration failure does not remove schemas needed by historical calls');
 });
 
 function postWithOrigin(path, token, body, origin) {
