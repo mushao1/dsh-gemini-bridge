@@ -1,31 +1,50 @@
-# DSH Gemini Edge extension
+# DSH Gemini Chrome / Edge extension
 
-Load this directory through Edge `edge://extensions` → Developer mode → Load unpacked. Refresh the signed-in Gemini tab after an extension update. Version 0.1.5 uses a stable public manifest key and **fixed local binding without pairing codes**. If an old installation retains its old ID, remove it once and load this directory again.
+Version **0.1.16** supports desktop **Google Chrome 120+** and **Microsoft Edge 120+** using the same Manifest V3 extension. The `edge/` directory name is retained for existing installations; it is the shared source, not an Edge-only build.
+
+## 安装 / Installation
+
+| 浏览器 / Browser | 扩展管理页 / Extensions page | 操作 / Action |
+|---|---|---|
+| Google Chrome | `chrome://extensions` | 开启「开发者模式」→「加载已解压的扩展程序」→ 选择此目录 / Developer mode → Load unpacked → choose this directory |
+| Microsoft Edge | `edge://extensions` | 开启「开发人员模式」→「加载解压缩的扩展」→ 选择此目录 / Developer mode → Load unpacked → choose this directory |
+
+Keep DSH running. Open and manually sign in to `https://gemini.google.com/` in the selected browser, then leave an empty composer ready. Reload the extension after an update and refresh Gemini; confirm extension version **0.1.16**. The extension automatically binds to this computer without pairing codes or a connect button. In DSH, use “开启自动咨询” / “Enable auto use” to check a fresh random-marker round trip; a saved switch is not proof of successful delivery.
+
+The public manifest key keeps the fixed ID `laeifjceckiaddmbicgacfgfdjbkeoob` in both browsers. Do not remove or replace the key. If a legacy installation retains a different ID, remove it once and load this directory again. This is a developer-mode installation, not a browser-store release.
+
+## 切换浏览器 / Switching browsers
+
+**同一台机器只在一个浏览器或浏览器配置文件启用本扩展。**等待当前请求结束，在原浏览器扩展管理页禁用本扩展，再在目标浏览器启用并登录 Gemini。两端同时启用会竞争同一个本机队列，问题可能进入另一浏览器的 Google 账号；本版本不能指定接收浏览器。
+
+**Enable the bridge in only one browser/profile on this machine.** Wait for any in-flight request to finish, disable the extension in the original browser/profile, then enable it in the target browser and sign in to Gemini. Simultaneous receivers compete for the same queue; the receiving browser/account is not selectable. The Host delivers each task only once in the normal path and never automatically resubmits an uncertain send.
+
+Chrome and Edge keep separate `chrome.storage.local` data. Nothing is synchronized between their storage areas, login sessions or chat history. A new browser obtains the same machine-local DSH binding automatically; saved off/revoked preferences still take priority. No profile, cookie or password is copied or read.
 
 ## Automatic recovery
 
-The extension's pinned origin calls `POST http://127.0.0.1:43180/v1/bind` with an empty JSON object. DSH atomically creates/reuses a random machine token using its credential store. Repeated `/bind` does not rotate the credential or revive saved off/revoked authority. The token is kept in `chrome.storage.local`, never synchronized.
+The pinned extension origin calls `POST http://127.0.0.1:43180/v1/bind` with an empty JSON object. DSH atomically creates/reuses a random machine token through its credential store. Repeated `/bind` does not rotate the credential or revive saved off/revoked authority. The token is kept only in browser-local storage, never synchronized.
 
-A retained Gemini tab is kept, even in the background. After the old tab disappears, alarms/content polling choose an idle Gemini tab with an empty composer, preferring an already active candidate and then tab ID. A delivered job cannot be retargeted. Navigating the old tab away from Gemini pauses automatic recovery rather than choosing another live tab. The extension never opens a browser, navigates a page, reads profiles/cookies, or activates a tab.
+A retained Gemini tab is preferred, including in the background. If it closes or navigates away from Gemini, recovery can choose another ready, non-generating Gemini tab with an empty composer, preferring an active candidate and then tab ID. Already delivered work cannot be moved to another tab. The extension never opens a browser, navigates a page, activates a tab, or clears a user's draft.
 
-The requested single-user mode initially enables consultation. `/gemini-off` remains off after restarts. `/gemini-unpair` leaves a durable revocation tombstone. Restore with `/gemini-on`; no code is required. **Disconnect** also pauses automatic recovery locally and reports whether Host revocation was confirmed. If Host was offline, use `/gemini-unpair` there. To resume after Disconnect, use `/gemini-on` and then **Connect this computer**. Ordinary restarts need neither action. The popup recognizes the fixed extension ID locally, so a temporarily offline DSH cannot switch it into legacy code pairing. New-install and offline fixed-mode popups never ask for a pairing code.
+The requested single-user mode initially enables consultation. `/gemini-off` remains off after restarts; `/gemini-unpair` leaves a durable revocation tombstone. Restore explicitly with `/gemini-on` or the DSH enable control. Fixed mode has no separate connect/disconnect switch; the receiver resumes automatically when DSH allows it. Legacy manual pairing is retained only for old extension IDs.
 
 ## API
 
-- `/bind` `{}` → `{ok:true, token, enabled}`; only the pinned extension origin may use this bootstrap.
+- `/bind` `{}` → `{ok:true, token, enabled}`; only the pinned extension origin may bootstrap.
 - `/state` `{}` → `{enabled, busy, fixed:true, delivered}` for fixed tokens.
 - `/next` `{wait:true}` → `{job:null}` or `{job:{id,prompt}}`; 20-second long poll.
 - `/check` `{id}` → `{active}`.
 - `/result` `{id,answer}` or `{id,error}`.
-- `/disconnect` `{}` → `{ok:true}`; revokes auto binding.
-- `/status` code exchange remains only for old extension IDs; the new fixed extension rejects PAIR messages.
+- `/disconnect` `{}` → `{ok:true}`; revokes the binding (legacy control; fixed mode uses DSH).
+- `/status` code exchange is retained only for old extension IDs; fixed mode rejects `PAIR` messages.
 
-All task endpoints require the saved bearer token; fixed tokens require the pinned origin too. HTTP stays on loopback, omits cookies and rejects redirects. No secret is written into the manifest. The public key is identity, not a password: this single-user convenience mode does not resist malicious local programs or a copied-key side-loaded extension.
+All task endpoints require the saved bearer token; fixed tokens also require the pinned origin. HTTP stays on loopback, omits cookies and rejects redirects. The manifest key is public identity, not a password: this single-user convenience mode does not isolate malicious local programs or a copied-key side-loaded extension.
 
-## Adapter and checks
+## Adapter and verification
 
-Page polling works in the background; a 30-second MV3 alarm is fallback. Keep Edge and Gemini open; suspended tabs may need waking. PING reports adapter readiness, composer emptiness and known generation activity; task execution independently rechecks draft, generation and Host authority before sending. Supported generation-button detection is English/Chinese and still needs real-page verification.
+The extension uses Chromium `chrome.*` APIs in both browsers, with no Edge-only API. Its 30-second MV3 alarm requires Chromium 120+, declared as `minimum_chrome_version: "120"`; see [Chrome 120 service-worker changes](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle#chrome-120). Background page polling is the primary receiver wake-up, and the alarm is a fallback, not a precise schedule. Sleeping/discarded tabs may need waking.
 
-The page waits up to five minutes, with a six-minute Host deadline including delivery overhead. Only fresh response nodes are returned. Failed result uploads retry the same payload, never resubmit the question. A new layout fails closed.
+PING reports adapter readiness, composer availability/emptiness and known generation activity. Task execution independently checks the draft, generation state and Host authority before sending. A missing adapter may be repaired only in an exact Gemini HTTPS tab; check extension site access if this is blocked. The page waits up to five minutes, with a six-minute Host deadline. Only fresh response nodes are returned; failed result uploads retry the same payload, never the question. An unknown page layout fails closed.
 
-Regression checks are in the parent project's `edge.test.js` and `host.test.js`. They do not launch a browser or access browser profiles. Validate the intended signed-in Gemini tab manually after installation.
+Run the parent project's regression suite (see the root README). Offline checks cover fixed key/ID across Host, worker and popup, MV3 minimum version/permissions, recovery, draft protection and competing receivers delivering once. They do not launch browsers or read profiles. **A real signed-in Chrome/Edge check is still required** to verify current Google layout, extension site/local-network permissions, worker suspension and generation. Supported Stop-button detection is English/Chinese.

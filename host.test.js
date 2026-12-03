@@ -95,7 +95,7 @@ test('pairing exchange, origin binding, enable/disable, long poll, check and can
     assert.equal(tool.options.when, undefined, 'enabling does not change the declared tool set');
     assert.deepEqual(await (await post('state', token)).json(), { enabled: true, busy: false });
 
-    // A waiting Edge poll is woken by the next queued question.
+    // A waiting browser poll is woken by the next queued question.
     const longPoll = post('next', token, { wait: true });
     const asking = tool.def.execute({ question: 'A focused question?' }, { signal: new AbortController().signal });
     const delivered = await (await longPoll).json();
@@ -306,6 +306,48 @@ test('fixed local binding pins the origin, persists one credential and never rev
     bridge.stop();
     await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   }
+});
+
+test('competing Chrome/Edge fixed receivers share a grant but each task is delivered only once', { timeout: 5000 }, async () => {
+  const bridge = await start(undefined, memoryCredentials());
+  const controller = new AbortController();
+  try {
+    const [chromeBinding, edgeBinding] = await Promise.all([bind().then(r => r.json()), bind().then(r => r.json())]);
+    assert.equal(chromeBinding.token, edgeBinding.token, 'both browsers reuse the machine grant');
+    const token = chromeBinding.token;
+    const preflight = await fetch(`${API}/next`, { method: 'OPTIONS', headers: {
+      Origin: FIXED_ORIGIN, 'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'authorization,content-type', 'Access-Control-Request-Private-Network': 'true',
+    } });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('access-control-allow-origin'), FIXED_ORIGIN);
+    assert.equal(preflight.headers.get('access-control-allow-private-network'), 'true');
+
+    const chromePoll = fixedPost('next', token, { wait: true });
+    await until(async () => /；近期有扩展接收轮询/.test((await bridge.invoke('gemini-status')).text));
+    const edgePoll = fixedPost('next', token, { wait: true });
+    assert.deepEqual(await (await chromePoll).json(), { job: null }, 'a newer receiver releases the previous poll');
+    const asking = bridge.tools.get('ask_gemini').def.execute({ question: 'Single receiver fixture' }, { signal: controller.signal });
+    asking.catch(() => {}); // Observe teardown cancellation if an assertion fails.
+    const { job } = await (await edgePoll).json();
+    assert.match(job.prompt, /Single receiver fixture/);
+    assert.equal((await (await fixedPost('next', token)).json()).job, null, 'the other browser cannot collect delivered work');
+    await bind();
+    assert.equal((await (await fixedPost('check', token, { id: job.id })).json()).active, true);
+    const result = { id: job.id, answer: 'Exactly one result' };
+    assert.equal((await fixedPost('result', token, result)).status, 200);
+    assert.deepEqual(await asking, { answer: result.answer });
+    assert.equal((await fixedPost('result', token, result)).status, 409, 'a duplicate result cannot resolve the task again');
+
+    const queued = bridge.tools.get('ask_gemini').def.execute({ question: 'Race to claim fixture' }, { signal: controller.signal });
+    queued.catch(() => {});
+    await until(async () => (await (await fixedPost('state', token)).json()).busy);
+    const received = await Promise.all([fixedPost('next', token), fixedPost('next', token)].map(async request => (await (await request).json()).job));
+    const claims = received.filter(Boolean);
+    assert.equal(claims.length, 1, 'two simultaneous receiver requests yield exactly one task');
+    await fixedPost('result', token, { id: claims[0].id, answer: 'Claimed once' });
+    assert.deepEqual(await queued, { answer: 'Claimed once' });
+  } finally { controller.abort(); bridge.stop(); }
 });
 
 test('a newer off wins over the continuation of a slow enable', async () => {

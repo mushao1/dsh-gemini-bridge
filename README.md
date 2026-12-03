@@ -1,6 +1,38 @@
 # DSH Gemini bridge
 
-Single-user local binding for DSH and an unpacked Microsoft Edge extension. Version 0.1.11 shares full relevant task context, removes fixed prompt and answer character caps, preserves complete replies, and lets Gemini choose response depth and length to match the task. Version 0.1.10 makes the DSH enable button verify a real random-marker round trip after saving authority, with a 60-second check deadline and visible success/failure from the actual command outcome. Switch state, connection checks and actual consultation are distinct. Empty/page-label-only replies never count as successful consultation. The 0.1.9 bounded restore, browser IPC, cancellation and API-safety protections remain supported.
+Single-user local binding for DSH and a shared unpacked Google Chrome / Microsoft Edge extension. Version 0.1.11 shares full relevant task context, removes fixed prompt and answer character caps, preserves complete replies, and lets Gemini choose response depth and length to match the task. Version 0.1.10 makes the DSH enable button verify a real random-marker round trip after saving authority, with a 60-second check deadline and visible success/failure from the actual command outcome. Switch state, connection checks and actual consultation are distinct. Empty/page-label-only replies never count as successful consultation. The 0.1.9 bounded restore, browser IPC, cancellation and API-safety protections remain supported.
+
+## Chrome / Edge 共用扩展（0.1.16）
+
+支持桌面 **Google Chrome 120+** 和 **Microsoft Edge 120+**。两者加载同一个 `edge/` 目录：目录名为兼容已有 Edge 安装保留，不需要复制或另建 Chrome 版本。扩展使用 Manifest V3 和 Chromium 通用接口；`minimum_chrome_version: 120` 对应现有 30 秒 alarm 的最低版本，见 [Chrome 120 官方生命周期说明](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle#chrome-120)。
+
+- **Chrome 安装：**打开 `chrome://extensions` → 开启「开发者模式」→「加载已解压的扩展程序」→ 选择本项目的 `edge` 文件夹。
+- **Edge 安装/更新：**打开 `edge://extensions` →「开发人员模式」→ 加载同一文件夹，或重载已安装的扩展；确认扩展版本为 **0.1.16**。
+- 保持 DSH 运行，在选定浏览器打开并手动登录 `https://gemini.google.com/`，刷新页面并保留空输入框。扩展自动绑定本机，不需要配对码；在 DSH 点击「开启自动咨询」验证随机标记真实往返。失败不自动重发。
+- 保留原有公开 manifest key 和固定 ID `laeifjceckiaddmbicgacfgfdjbkeoob`，不放宽来源校验，也不复制登录、Cookies 或历史聊天。Chrome 与 Edge 的扩展本地存储相互独立；新浏览器会自行向同一 DSH 获取本机绑定，已保存的关闭/撤销状态仍优先。
+- **同一台机器只在一个浏览器/浏览器配置文件启用桥接扩展。**切换前先等待当前请求结束，再在原浏览器的扩展管理页禁用本扩展，然后在目标浏览器启用并登录 Gemini。若同时启用，两端会竞争同一任务队列，任务可能进入另一浏览器/Google 账号；本版不提供指定接收浏览器功能。正常路径任务仅领取一次，失败也不会自动重发。
+
+**更新生效与验证范围：**重载浏览器扩展并刷新 Gemini；本次也更新了 Host 提示，已有 DSH 链接安装需按插件激活结果重新加载，必要时完全退出再启动 DSH，并刷新原 DSH 页面。离线回归覆盖公共 key/ID、MV3 版本和权限、跨接收器只投递一次；不代表已在真实 Chrome/Edge 登录页面验证 Google 当前布局、站点权限或生成能力。本项目提供开发者模式安装，不是 Chrome/Edge 商店发布。
+
+## 紧凑协作面板（0.1.15）
+
+DSH 中的 Gemini 控件统一为紧凑操作栏和按需展开的卡片：突出“开启自动咨询”和“提问”，将“查看状态”“关闭”作为次要操作。日常默认只保留操作栏、简短的随机测试外发告知，以及可折叠的“说明”；协作范围和连接细节不再平铺占据输入区。
+
+- 等待卡保留旋转图标、无百分比等待条和正计时；输入框空闲时仍可关闭或查询状态。
+- 检测结果与查询快照分别显示，不把成功读取状态当作连接通过，也不让检测中的状态查询遮住最终检测结果。
+- 长结果默认给简短摘要，可展开“完整详情”查看未经字符截断的正文，并可按记录临时隐藏。
+- 手动提问采用独立卡片，支持 Ctrl / ⌘ + Enter 发送，保留发送到 Google 的告知、主输入框草稿与附件保护、中文输入法组合态保护。
+- 样式跟随 DSH 主题颜色，窄宽度换行，提供键盘焦点和减少动态效果支持。界面不发明实时在线或开关标签。
+
+此版本仅更新 DSH 客户端，无需重载 Edge 扩展。重新激活插件条目后刷新当前 DSH 页面即可加载新界面；代码与行为回归不代替真实页面的视觉检查。
+
+## 开启后的可视等待（0.1.14）
+
+点击 DSH 的“开启自动咨询”后立即显示等待卡片：旋转图标、无百分比的动态条和“已等待 X 秒”。输入框恢复空闲时，卡片仍跟随检测命令的未完成状态，直到真实成功/失败结果返回。等待期间防止重复开启；输入框空闲时仍可点击“关闭桥接”。
+
+计时依据时间戳，回到页面会校准；完成或卸载时清理计时器。尊重系统减少动态效果偏好，读屏不会每秒重复播报等待秒数。不把保存开关、输入框空闲或计时结束当作连通成功。若提交后没有产生命令记录，只提示“尚未确认检测已启动”，后续命令结果仍可显示。
+
+此版本仅修改 DSH 客户端，不需要重载 Edge 扩展。Host 会缓存客户端模块快照，需要重新激活插件条目后刷新原 DSH 页面，或重启 DSH 再刷新，才能加载新界面。
 
 ## 单机安装后自动使用（0.1.13）
 
@@ -23,10 +55,10 @@ Single-user local binding for DSH and an unpacked Microsoft Edge extension. Vers
 
 ## 中文快速开始：本机固定绑定
 
-1. 在 DSH 安装/启用此项目的插件。在 Edge 打开 `edge://extensions`，开启「开发人员模式」，「加载解压缩的扩展」选择本项目的 `edge` 文件夹。
-2. 更新过旧扩展时重载扩展，再刷新 Gemini 标签页。如果 Edge 未采用新的固定 ID，移除旧扩展，再重新加载同一文件夹；此升级步骤只做一次，不需要输配对码。
+1. 在 DSH 安装/启用此项目的插件。Chrome 打开 `chrome://extensions`，Edge 打开 `edge://extensions`，开启开发者/开发人员模式，加载已解压的扩展并选择本项目的 `edge` 文件夹（Chrome/Edge 共用）。
+2. 更新过旧扩展时重载扩展，再刷新 Gemini 标签页。如果浏览器未采用固定 ID `laeifjceckiaddmbicgacfgfdjbkeoob`，移除旧扩展，再重新加载同一文件夹；此升级步骤只做一次，不需要输配对码。只在选定的一个浏览器/配置文件启用桥接。
 3. 打开并登录 `https://gemini.google.com/`，清空准备使用的输入框。扩展会自动连接本机 DSH。按用户明确要求，此单机版本首次连接自动开启咨询；**曾经关闭或撤销的状态优先，不会偷偷重开**。
-4. 以后重启 DSH、Edge 或重新打开 Gemini，无需配对码或点击重连。保留的 Gemini 标签页仍优先使用；原标签页关闭后，在没有已投递请求时选择一个空输入框、非生成中的 Gemini 标签页。不会打开浏览器或切换前台标签页。原标签页导航离开 Gemini 后，没有已投递任务时自动接入另一个空闲 Gemini 页面。
+4. 以后重启 DSH、Chrome/Edge 或重新打开 Gemini，无需配对码或点击重连。保留的 Gemini 标签页仍优先使用；原标签页关闭后，在没有已投递请求时选择一个空输入框、非生成中的 Gemini 标签页。不会打开浏览器或切换前台标签页。原标签页导航离开 Gemini 后，没有已投递任务时自动接入另一个空闲 Gemini 页面。
 5. 在 DSH 发 `/gemini 只回复 GEMINI_BRIDGE_OK` 测试，或使用「提问」。问题与所提供的材料会发送给 Google Gemini。
 
 ### 开关与撤销
@@ -64,10 +96,10 @@ Single-user local binding for DSH and an unpacked Microsoft Edge extension. Vers
 ## Requirements and installation
 
 - DSH with Web Client plugins and a writable credential service.
-- Microsoft Edge desktop; the user signs in to Gemini manually.
+- Google Chrome 120+ or Microsoft Edge 120+ desktop; the user signs in to Gemini manually. Enable the extension in only one browser/profile on this machine.
 - Loopback port `127.0.0.1:43180` available.
 
-Install this directory through DSH **Plugins → Add plugin**. Load `edge/` as an unpacked extension in Edge, refresh Gemini, and leave it open. The pinned extension automatically connects without a code. The requested single-user mode starts enabled on its first binding; a saved pause or revocation takes priority. On/off preferences survive DSH restart. The fixed extension has no connect/disconnect buttons: DSH owns the consultation switch, and the receiver resumes automatically when enabled.
+Install this directory through DSH **Plugins → Add plugin**. Load the shared `edge/` directory as an unpacked extension at `chrome://extensions` (Chrome) or `edge://extensions` (Edge), refresh Gemini, and leave it open. When switching browsers, wait for any task to finish and disable the extension in the original browser/profile first; browser-local storage is not synchronized. The pinned extension automatically connects without a code. The requested single-user mode starts enabled on its first binding; a saved pause or revocation takes priority. On/off preferences survive DSH restart. The fixed extension has no connect/disconnect buttons: DSH owns the consultation switch, and the receiver resumes automatically when enabled.
 
 ## 充分上下文协作（0.1.11）
 
@@ -115,11 +147,11 @@ After installation, read its activation result. If replacing an already installe
 
 ## Local trust and limitations
 
-The extension has a stable **public** manifest key/ID. `/bind` accepts only its exact origin at loopback and supplies a random per-machine token stored through DSH's credential service and Edge local storage. Tokens are not embedded in source, configuration, URLs, or logs. Other task endpoints require the token; fixed tokens also require the pinned origin. Ordinary websites and unrelated extension origins are rejected.
+The extension has a stable **public** manifest key/ID. `/bind` accepts only its exact origin at loopback and supplies a random per-machine token stored through DSH's credential service and browser local storage. Tokens are not embedded in source, configuration, URLs, or logs. Other task endpoints require the token; fixed tokens also require the pinned origin. Ordinary websites and unrelated extension origins are rejected.
 
 This is a convenience mode for **one trusted OS user**, not isolation against malicious local programs. Local software can forge HTTP Origin headers, and a copied public manifest key can impersonate the extension identity. Copying the source does not copy the machine token, but a newly installed copy with the same identity can claim the local binding. Do not use this mode on a shared or untrusted machine. No browser profiles, cookies, passwords, or past Gemini chat history are read.
 
-This is Gemini UI automation, not Google's API. Current rich-editor layout, response extraction, localization and generation detection still require a signed-in real-page check; supported Stop detection is English/Chinese. Sleeping Edge tabs may need waking. Requests have bounded deadlines and are never automatically resubmitted after an uncertain send.
+This is Gemini UI automation, not Google's API. Current rich-editor layout, response extraction, localization and generation detection still require a signed-in real-page check; supported Stop detection is English/Chinese. Sleeping/discarded Chrome or Edge tabs may need waking. Requests have bounded deadlines and are never automatically resubmitted after an uncertain send.
 
 ## Checks
 

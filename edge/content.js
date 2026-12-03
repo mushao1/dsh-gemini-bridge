@@ -35,7 +35,7 @@ function pollTab() {
     sendMessageWithin({ type: 'POLL' }, 30000).catch(() => {}).finally(() => { pollInFlight = false; });
   } catch { pollInFlight = false; /* old content script after an extension reload; refresh the page */ }
 }
-// Poll in the background too. MV3 alarms remain the fallback if Edge throttles page timers.
+// Poll in the background too. MV3 alarms remain the fallback if Chrome/Edge throttles page timers.
 document.addEventListener('visibilitychange', pollTab);
 setInterval(pollTab, 4000);
 setTimeout(pollTab, 1500);
@@ -212,7 +212,7 @@ async function reportResult(payload) {
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg?.type === 'PING') {
     const box = firstVisible(composerSelectors);
-    reply({ ready: true, version: '0.1.13', busy: activeRun || pageGenerating(), composerAvailable: !!box, composerEmpty: !!box && !composerText(box) });
+    reply({ ready: true, version: '0.1.16', busy: activeRun || pageGenerating(), composerAvailable: !!box, composerEmpty: !!box && !composerText(box) });
     return;
   }
   if (msg?.type === 'ARE_YOU_VISIBLE') { reply({ visible: document.visibilityState === 'visible' }); return; }
@@ -224,5 +224,5 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   return true;
 });
 
-globalThis.__dshGeminiPageAdapter = { runtime: chrome.runtime, version: '0.1.13' };
+globalThis.__dshGeminiPageAdapter = { runtime: chrome.runtime, version: '0.1.16' };
 })();

@@ -18,6 +18,7 @@ const FIXED_ORIGIN = 'chrome-extension://laeifjceckiaddmbicgacfgfdjbkeoob';
 async function worker({ receive = async () => ({ ready: true }), host = () => ({ enabled: false, busy: false }), fixed = false, initial = {}, tabs = [], executeScript, getTab = async id => ({ id, url: 'https://gemini.google.com/app', active: false }), beforeFetch } = {}) {
   const store = { ...initial };
   const calls = [];
+  const alarmCalls = [];
   const timers = new Set();
   let handler;
   let jsonHook;
@@ -36,7 +37,7 @@ async function worker({ receive = async () => ({ ready: true }), host = () => ({
       sendMessage: receive,
       onRemoved: listener(), onCreated: event('created'), onUpdated: event('updated'),
     },
-    alarms: { async create() {}, async clear() {}, onAlarm: listener() },
+    alarms: { async create(name, options) { alarmCalls.push({ name, options }); }, async clear() {}, onAlarm: listener() },
     runtime: {
       getURL: () => fixed ? `${FIXED_ORIGIN}/` : `chrome-extension://${'a'.repeat(32)}/`,
       async sendMessage() {},
@@ -62,13 +63,13 @@ async function worker({ receive = async () => ({ ready: true }), host = () => ({
   await context.__dshGeminiStarted;
   for (let count = 0; count < 200 && vm.runInContext('polling', context); count++) await Promise.resolve();
   return {
-    store, calls, timers, context, events,
+    store, calls, alarmCalls, timers, context, events,
     setJsonHook(fn) { jsonHook = fn; },
     message(msg, sender = {}) { return new Promise(resolve => handler(msg, sender, resolve)); },
   };
 }
 
-test('manifest public key matches the exact pinned Host and worker identity', async () => {
+test('shared Chrome/Edge manifest public key matches Host, worker and popup identity', async () => {
   const manifest = JSON.parse(await readFile(new URL('./edge/manifest.json', import.meta.url), 'utf8'));
   const bytes = Buffer.from(manifest.key, 'base64');
   assert.equal(createPublicKey({ key: bytes, type: 'spki', format: 'der' }).asymmetricKeyType, 'rsa');
@@ -77,6 +78,25 @@ test('manifest public key matches the exact pinned Host and worker identity', as
   assert.equal(`chrome-extension://${id}`, host.FIXED_ORIGIN);
   assert.equal(FIXED_ORIGIN, host.FIXED_ORIGIN);
   assert.ok(workerSource.includes(host.FIXED_ORIGIN));
+  assert.ok(popupSource.includes(host.FIXED_ORIGIN));
+});
+
+test('shared extension declares the Chrome 120 MV3 contract without widening site permissions', async () => {
+  const manifest = JSON.parse(await readFile(new URL('./edge/manifest.json', import.meta.url), 'utf8'));
+  const bundle = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.minimum_chrome_version, '120');
+  assert.equal(manifest.version, bundle.version);
+  assert.ok(bundle.files.includes('edge'), 'the same extension is distributed with the DSH bundle');
+  assert.deepEqual(manifest.permissions, ['activeTab', 'storage', 'tabs', 'alarms', 'scripting']);
+  assert.deepEqual(manifest.host_permissions, ['http://127.0.0.1:43180/*', 'https://gemini.google.com/*']);
+  assert.deepEqual(manifest.background, { service_worker: 'service-worker.js', type: 'module' });
+  assert.deepEqual(manifest.content_scripts, [{ matches: ['https://gemini.google.com/*'], js: ['content.js'], run_at: 'document_idle' }]);
+  const w = await worker({ fixed: true });
+  assert.equal(w.alarmCalls.length, 1);
+  assert.equal(w.alarmCalls[0].name, 'dsh-gemini-poll');
+  assert.equal(w.alarmCalls[0].options.periodInMinutes, 0.5);
+  assert.equal(contentRawSource.includes(`version: '${manifest.version}'`), true);
 });
 
 test('a background paired tab receives the task without a visibility gate', async () => {
@@ -300,7 +320,7 @@ test('hidden content pages poll and answer readiness without requiring visibilit
   await Promise.resolve();
   assert.ok(sent.includes('POLL'));
   assert.equal(c.ping().ready, true);
-  assert.equal(c.ping().version, '0.1.13');
+  assert.equal(c.ping().version, '0.1.16');
   assert.equal(c.ping().composerAvailable, false);
   assert.equal(c.ping().composerEmpty, false, 'page readiness alone cannot authorize selecting a new tab');
 });
@@ -491,7 +511,7 @@ test('production adapter injection is idempotent and installs only one timer and
   assert.equal(receivers, 1);
   assert.equal(intervals, 1);
   assert.equal(visibilityListeners, 1);
-  assert.equal(context.__dshGeminiPageAdapter.version, '0.1.13');
+  assert.equal(context.__dshGeminiPageAdapter.version, '0.1.16');
 });
 
 test('popup distinguishes a missing composer from a user draft', async () => {
