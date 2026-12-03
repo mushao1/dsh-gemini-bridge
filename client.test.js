@@ -61,11 +61,12 @@ function selectorHook(inputState, onMissingSelector) {
 
 const { locale, options, component } = createHarness(loadFactory(fakeReact));
 
-function render(inputState, actions) {
+function render(inputState, actions, chatNodes = []) {
   let selectorMissing = false;
   const wrapper = component({
     useInput: selectorHook(inputState, () => { selectorMissing = true; }),
     inputActions: actions,
+    useChat: selectorHook({ legacy: { nodes: chatNodes } }, () => { throw new Error('useChat selector missing'); }),
     __geminiLocale: locale,
   });
   const tree = wrapper.type(wrapper.props);
@@ -98,7 +99,7 @@ test('a CommonJS-namespace React peer still renders the dock', () => {
 });
 
 test('pair, enable, and disable buttons call their matching registered commands', () => {
-  for (const [label, command] of [['Local binding', '/gemini-status'], ['Enable auto use', '/gemini-on'], ['Turn off', '/gemini-off']]) {
+  for (const [label, command] of [['Local binding', '/gemini-status'], ['Enable auto use', '/gemini-on-check'], ['Turn off', '/gemini-off']]) {
     let draft;
     let submits = 0;
     const actions = { setDraft(value) { draft = value; }, submit() { submits++; } };
@@ -136,6 +137,95 @@ test('busy feedback follows the Host submission phase and recovers after settlem
   const { tree } = render({ draft: '', attachmentIds: [], phase: 'plain' }, actions);
   assert.equal(findButton(tree, 'Enable auto use').props.disabled, false);
   assert.equal(tree.children[0].children.some(child => child?.props?.role === 'status'), false);
+});
+
+test('waiting feedback is explicit in both locales and does not promise command cancellation', () => {
+  for (const [language, expected] of [['en', /command to finish.*deadlines/], ['zh', /命令完成.*时限/]]) {
+    const original = locale.getLocale;
+    locale.getLocale = () => ({ active: language });
+    try {
+      for (const phase of ['adjudicating', 'submitting', 'sending']) {
+        const { tree } = render({ draft: '', attachmentIds: [], phase }, { setDraft() {}, submit() {} });
+        assert.ok(tree.children.some(child => child?.props?.role === 'status' && expected.test(child.children[0])));
+      }
+    } finally { locale.getLocale = original; }
+  }
+});
+
+test('the form collapse action does not pretend to cancel an in-flight request', () => {
+  for (const [language, label] of [['en', 'Collapse'], ['zh', '收起']]) {
+    const React = fakeReact();
+    let stateIndex = 0;
+    React.useState = value => [stateIndex++ === 1 ? true : value, () => {}];
+    const h = createHarness(loadFactory(() => React));
+    h.locale.getLocale = () => ({ active: language });
+    let submissions = 0;
+    const wrapper = h.component({ useInput: selectorHook({ draft: '', attachmentIds: [], phase: 'plain' }, () => {}), inputActions: { setDraft() {}, submit() { submissions++; } } });
+    const tree = wrapper.type(wrapper.props);
+    const form = tree.children.find(child => child?.type === 'form');
+    const collapse = form.children.at(-1).children.find(child => child?.type === 'button' && child.children[0] === label);
+    assert.ok(collapse);
+    collapse.props.onClick();
+    assert.equal(submissions, 0);
+  }
+});
+
+const checkNode = (commandId, seq, outcome, name = 'gemini-on-check') => ({ kind: 'command', commandId, seq, name, outcome });
+const resultView = tree => tree.children.find(child => child?.props?.['data-gemini-check-result']);
+
+test('enable discloses the random external test and checking phase never becomes a fake success', () => {
+  for (const language of ['en', 'zh']) {
+    const original = locale.getLocale;
+    locale.getLocale = () => ({ active: language });
+    try {
+      const { tree } = render({ draft: '', attachmentIds: [], phase: 'plain' }, { setDraft() {}, submit() {} });
+      const enable = findButton(tree, language === 'zh' ? '开启自动咨询' : 'Enable auto use');
+      assert.match(enable.props.title, /随机测试标记|random test marker/);
+      assert.ok(tree.children.some(child => /不发送会话或文件|not your conversation or files/.test(child?.children?.[0])));
+      const { tree: waiting } = render({ draft: '', attachmentIds: [], phase: 'submitting', claim: { name: 'gemini-on-check' } }, { setDraft() {}, submit() {} });
+      assert.ok(waiting.children[0].children.some(child => /开启并验证中|Enabling and checking/.test(child?.children?.[0])));
+      assert.equal(resultView(waiting), undefined);
+      assert.equal(resultView(tree), undefined, 'plain without an actual result is not success');
+    } finally { locale.getLocale = original; }
+  }
+});
+
+test('dock renders the real command outcome and a newer close hides old connectivity proof', () => {
+  const state = { draft: '', attachmentIds: [], phase: 'plain' }, actions = { setDraft() {}, submit() {} };
+  for (const kind of ['success', 'error']) {
+    const node = checkNode('check-1', 1, { kind, text: kind === 'success' ? 'Verified marker' : 'No matching reply' });
+    const view = resultView(render(state, actions, [node]).tree);
+    assert.equal(view.props['data-gemini-check-result'], kind);
+    assert.match(view.children[0], kind === 'success' ? /Passed/ : /Not completed/);
+    assert.match(view.children[2].children[0], /Historical check result/);
+    assert.equal(resultView(render(state, actions, [node, checkNode('off', 2, { kind: 'success' }, 'gemini-off')]).tree), undefined);
+  }
+  assert.equal(resultView(render(state, actions, [checkNode('pending', 3, null)]).tree), undefined);
+});
+
+test('click baseline hides an old success until a new command actually settles', () => {
+  const React = fakeReact(), values = [];
+  let cursor = 0;
+  React.useState = initial => {
+    const index = cursor++;
+    if (!(index in values)) values[index] = initial;
+    return [values[index], value => { values[index] = typeof value === 'function' ? value(values[index]) : value; }];
+  };
+  const h = createHarness(loadFactory(() => React));
+  let nodes = [checkNode('old-success', 1, { kind: 'success', text: 'Old check' })];
+  const rerender = () => {
+    cursor = 0;
+    const wrapper = h.component({ useInput: selectorHook({ draft: '', attachmentIds: [], phase: 'plain' }, () => {}), useChat: selectorHook({ legacy: { nodes } }, () => {}), inputActions: { setDraft() {}, submit() {} } });
+    return wrapper.type(wrapper.props);
+  };
+  const initial = rerender();
+  assert.ok(resultView(initial));
+  findButton(initial, 'Enable auto use').props.onClick();
+  assert.equal(resultView(rerender()), undefined, 'old result cannot be the new click result');
+  nodes = [...nodes, checkNode('new-check', 2, null)];
+  assert.equal(resultView(rerender()), undefined);
+  nodes = [nodes[0], checkNode('new-check', 2, { kind: 'error', text: 'Failed current check' })];
+  assert.equal(resultView(rerender()).props['data-gemini-check-result'], 'error');
 });
 
 test('slot is registered in the DSH input dock', () => {

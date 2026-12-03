@@ -68,6 +68,7 @@ function harness(credentials = memoryCredentials()) {
     logger() { return { error() {}, warn() {}, info() {} }; },
     effect() { return () => {}; }, // never execute createServer()/listen()
     systemPrompt: { section(def) { registrations.push(ctx.systemPrompt.section(def)); } },
+    on(name, handler) { registrations.push(ctx.on(name, handler)); },
     commands: { register(def) { commands.set(def.name, def); return () => commands.delete(def.name); } },
     tools: { get: (name, scope, toolSet) => ctx.tools.get(name, scope, toolSet), register(def, options) {
       definitions.push({ def, options });
@@ -80,9 +81,9 @@ function harness(credentials = memoryCredentials()) {
   const signal = new AbortController().signal;
   return {
     definitions,
-    async hiddenPolicy() {
+    async hiddenPolicy(deny = NAMES) {
       const scoped = installed.createScope(ctx, agent);
-      const dispose = scoped.ctx.tools.restrict({ deny: NAMES });
+      const dispose = scoped.ctx.tools.restrict({ deny });
       try {
         const assembly = await ctx.systemPrompt.assemble({ scope: agent, signal });
         return assembly.sections.find(section => section.name === 'dsh-gemini-bridge:collaboration')?.text;
@@ -192,7 +193,10 @@ offlineTest('on -> off -> unpair -> restart retains declarations and historical 
     assertWire(initial, true);
     for (const command of ['gemini-on', 'gemini-off', 'gemini-unpair']) {
       await bridge.invoke(command);
-      assert.match(await bridge.policy(), command === 'gemini-on' ? /重要文案/ : /不要调用 Gemini/);
+      assert.match(await bridge.policy(), command === 'gemini-on' ? /没有近期扩展接收轮询/ : /不要调用 Gemini/);
+      assert.equal(await bridge.hiddenPolicy(), '');
+      const onlyVerify = await bridge.hiddenPolicy(['consult_gemini', 'ask_gemini']);
+      assert.equal(onlyVerify.includes('调用一次 consult_gemini'), false, 'verify-only agents are never directed to a hidden collaboration tool');
       const schemas = await bridge.schemas();
       assert.deepEqual(schemas, initial, `${command} must not change declarations`);
       assertWire(schemas, true);

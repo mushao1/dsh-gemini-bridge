@@ -2,3 +2,6 @@
     - id: dsh-gemini-bridge
       name: '@local/dsh-gemini-bridge'
       config: {}
+    - id: dsh-gemini-api-safety
+      name: '@local/dsh-gemini-bridge/api-safety'
+      config: {}

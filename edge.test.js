@@ -278,7 +278,9 @@ function content(send) {
       sendMessage: send,
       onMessage: { addListener(fn) { handler = fn; } },
     } },
-    setInterval() {}, setTimeout(fn) { queueMicrotask(fn); },
+    // Auto-run short UI/retry waits only, not the IPC watchdogs (tested with a
+    // manually advanced fake clock in edge-timeout.test.js).
+    setInterval() {}, setTimeout(fn, ms) { if (ms < 5000) queueMicrotask(fn); return fn; }, clearTimeout() {},
   });
   vm.runInContext(contentSource, context);
   return { context, ping() { let result; handler({ type: 'PING' }, {}, value => { result = value; }); return result; } };
@@ -291,7 +293,7 @@ test('hidden content pages poll and answer readiness without requiring visibilit
   await Promise.resolve();
   assert.ok(sent.includes('POLL'));
   assert.equal(c.ping().ready, true);
-  assert.equal(c.ping().version, '0.1.3');
+  assert.equal(c.ping().version, '0.1.9');
   assert.equal(c.ping().composerEmpty, false, 'page readiness alone cannot authorize selecting a new tab');
 });
 
@@ -336,7 +338,7 @@ test('a reply first rendered after two minutes is collected without a second sub
       },
     },
     chrome: { runtime: { onMessage: { addListener() {} }, async sendMessage(msg) { return msg.type === 'CHECK_JOB' ? { active: true } : { ok: true }; } } },
-    setInterval() {}, setTimeout(fn, ms) { queueMicrotask(() => { clock += ms; fn(); }); },
+    setInterval() {}, setTimeout(fn, ms) { if (ms < 5000) queueMicrotask(() => { clock += ms; fn(); }); return fn; }, clearTimeout() {},
   });
   vm.runInContext(contentSource, context);
   const result = await vm.runInContext(`run({ id: 'slow-job', prompt: '17 x 23?' })`, context);

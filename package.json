@@ -1,11 +1,11 @@
 {
   "name": "@local/dsh-gemini-bridge",
-  "version": "0.1.6",
+  "version": "0.1.10",
   "private": true,
   "type": "module",
-  "description": "Single-user DSH Gemini bridge with fixed local binding, automatic tab recovery and remembered on/off controls.",
-  "exports": { ".": "./index.js", "./client": "./client.js", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },
-  "files": ["index.js", "fixed-binding.js", "collaboration.js", "client.js", "cordis.patch.yml", "locale", "icon.svg", "edge"],
+  "description": "Proactive Gemini collaboration with verified enable-time round trips, distinct check and consultation outcomes, remembered controls and bounded API recovery.",
+  "exports": { ".": "./index.js", "./client": "./client.js", "./api-safety": "./api-safety.js", "./api-safety/locale/*.json": "./locale/api-safety/*.json", "./api-safety/icon": "./icon.svg", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },
+  "files": ["index.js", "api-safety.js", "fixed-binding.js", "collaboration.js", "bridge-state.js", "bounded-wait.js", "connection-check.js", "client.js", "cordis.patch.yml", "locale", "icon.svg", "edge"],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": { "platform": "web", "immediately": true, "inject": ["@deepseek-ai/dsh-client-ui-conversation"] }

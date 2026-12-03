@@ -13,6 +13,19 @@ let recovering;
 let lifecycleEpoch = 0;
 let stopRequested = false;
 let storageQueue = Promise.resolve();
+const PAGE_IPC_TIMEOUT_MS = 5000;
+// run() has a 300-second deadline, followed by at most 3 * 12-second result uploads
+// and 1.5 seconds of retry backoff. Leave 7.5 seconds of acknowledgement headroom.
+const RUN_JOB_TIMEOUT_MS = 345000;
+async function messageWithin(send, timeoutMs, label) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(send),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label} acknowledgement timed out.`)), timeoutMs); }),
+    ]);
+  } finally { clearTimeout(timer); }
+}
 function mutateStorage(change) {
   const operation = storageQueue.then(change);
   storageQueue = operation.catch(() => {});
@@ -40,7 +53,11 @@ async function automaticState() {
     const host = await post('state', binding.token);
     if ((await chrome.storage[AREA].get(PAUSED))[PAUSED]) return null;
     if (Number.isInteger(saved?.tabId)) {
-      const tab = await chrome.tabs.get(saved.tabId).catch(() => null);
+      // A timeout is not evidence that the old tab vanished: do not switch tabs on it.
+      const tab = await messageWithin(() => chrome.tabs.get(saved.tabId), PAGE_IPC_TIMEOUT_MS, 'tabs.get').catch(error => {
+        if (/timed out/i.test(error?.message || '')) throw error;
+        return null;
+      });
       if (isGemini(tab)) {
         const active = { ...saved, token: binding.token, fixed: true };
         await setState(active, epoch);
@@ -51,12 +68,15 @@ async function automaticState() {
     // A delivered request belongs to the old tab even if it vanished. An undelivered
     // request can safely wait for a replacement; it has not touched Gemini yet.
     if (host.busy && host.delivered !== false) throw new Error('A task still belongs to the previous Gemini tab. Wait for cancellation/timeout before reconnecting.');
-    const tabs = await chrome.tabs.query({ url: 'https://gemini.google.com/*' });
+    const tabs = await messageWithin(() => chrome.tabs.query({ url: 'https://gemini.google.com/*' }), PAGE_IPC_TIMEOUT_MS, 'tabs.query');
     // Prefer the foreground candidate, then deterministic tab ID; do not activate tabs.
     tabs.sort((a, b) => Number(b.active) - Number(a.active) || a.id - b.id);
+    const scanDeadline = Date.now() + PAGE_IPC_TIMEOUT_MS;
     for (const tab of tabs) {
+      if (Date.now() >= scanDeadline) break; // One scan budget, not 5 seconds per stalled tab.
+      assertCurrent(epoch);
       if (!isGemini(tab)) continue;
-      const page = await chrome.tabs.sendMessage(tab.id, { type: 'PING' }).catch(() => null);
+      const page = await messageWithin(() => chrome.tabs.sendMessage(tab.id, { type: 'PING' }), scanDeadline - Date.now(), 'PING').catch(() => null);
       if (page?.ready !== true || page.busy || page.composerEmpty !== true) continue;
       const active = { token: binding.token, tabId: tab.id, pairedAt: saved?.pairedAt ?? Date.now(), fixed: true };
       if ((await chrome.storage[AREA].get(PAUSED))[PAUSED]) return null;
@@ -109,12 +129,23 @@ async function setState(s, epoch = lifecycleEpoch, resume = false) {
   assertCurrent(epoch);
   if (resume) stopRequested = false;
 }
-async function clearState() { await chrome.storage[AREA].remove(KEY); }
+// A failed old poll must not remove a newly reconnected identity, even when storage
+// work overlaps. All connection mutations share this queue; recheck after the read.
+async function clearStateIfCurrent(s, epoch) {
+  return await mutateStorage(async () => {
+    if (epoch !== lifecycleEpoch) return false;
+    const current = await state();
+    if (epoch !== lifecycleEpoch || current?.token !== s.token || current?.tabId !== s.tabId || current?.pairedAt !== s.pairedAt) return false;
+    await chrome.storage[AREA].remove(KEY);
+    if (!fixedExtension()) await chrome.alarms.clear(ALARM);
+    return true;
+  });
+}
 async function checkTab(tabId) {
   if (!Number.isInteger(tabId)) throw new Error('Select your Gemini tab first.');
-  const tab = await chrome.tabs.get(tabId);
+  const tab = await messageWithin(() => chrome.tabs.get(tabId), PAGE_IPC_TIMEOUT_MS, 'tabs.get');
   if (!tab.url || !/^https:\/\/gemini\.google\.com\//.test(tab.url)) throw new Error('Select a gemini.google.com tab first.');
-  const ready = await chrome.tabs.sendMessage(tabId, { type: 'PING' }).catch(() => null);
+  const ready = await messageWithin(() => chrome.tabs.sendMessage(tabId, { type: 'PING' }), PAGE_IPC_TIMEOUT_MS, 'PING').catch(() => null);
   if (ready?.ready !== true) throw new Error('Gemini page adapter unavailable. Refresh the Gemini tab after reloading the extension, then reconnect.');
   return ready;
 }
@@ -138,38 +169,44 @@ async function status(tabId) {
   }
 }
 async function isAuthFailure(error) { return /(?:401|403|Not paired|authorization expired|Pairing has changed|browser is not paired)/i.test(error?.message || ''); }
-async function reportTaskError(s, job, error) {
+async function reportTaskError(s, job, error, epoch) {
   try {
-    if (await isActive(s, job.id)) await post('result', s.token, { id: job.id, error: String(error?.message || error || 'Gemini tab could not receive the task.').slice(0, 1000) });
+    if (epoch !== lifecycleEpoch || stopRequested) return;
+    if (await isActive(s, job.id) && epoch === lifecycleEpoch && !stopRequested) await post('result', s.token, { id: job.id, error: String(error?.message || error || 'Gemini tab could not receive the task.').slice(0, 1000) }, 5000);
   } catch { /* Host timeout remains the final fallback if its connection is unavailable. */ }
 }
 async function pollOnce() {
   if (polling) return;
   polling = true;
+  const epoch = lifecycleEpoch;
   let s;
   try {
     s = await automaticState();
+    assertCurrent(epoch);
     if (!s) return;
-    const tab = await chrome.tabs.get(s.tabId);
+    const tab = await messageWithin(() => chrome.tabs.get(s.tabId), PAGE_IPC_TIMEOUT_MS, 'tabs.get');
+    assertCurrent(epoch);
     if (!tab.url || !/^https:\/\/gemini\.google\.com\//.test(tab.url)) throw new Error('Paired tab navigated away from Gemini.');
     const host = await post('state', s.token, {});
+    assertCurrent(epoch);
     if (host?.enabled !== true) return;
     // The explicitly paired tab may be in the background while the user works in DSH.
     // Do not gate delivery on document.visibilityState: MV3 alarms also poll hidden tabs.
     // If its content script is missing, /next + RUN_JOB reports that error to DSH instead
     // of silently leaving the question queued until the Host timeout.
     if (stopRequested || (await chrome.storage[AREA].get(PAUSED))[PAUSED]) return;
-    const epoch = lifecycleEpoch;
+    assertCurrent(epoch);
     const data = await post('next', s.token, { wait: true });
     assertCurrent(epoch);
     if (stopRequested || (await chrome.storage[AREA].get(PAUSED))[PAUSED]) return;
+    assertCurrent(epoch);
     if (data?.job) {
       if (typeof data.job.id !== 'string' || !data.job.id || typeof data.job.prompt !== 'string' || !data.job.prompt.trim()) throw new Error('Malformed task from host.');
       try {
-        const result = await chrome.tabs.sendMessage(s.tabId, { type: 'RUN_JOB', job: data.job });
+        const result = await messageWithin(() => chrome.tabs.sendMessage(s.tabId, { type: 'RUN_JOB', job: data.job }), RUN_JOB_TIMEOUT_MS, 'RUN_JOB');
         if (result?.error) throw new Error(result.error);
       } catch (error) {
-        await reportTaskError(s, data.job, error);
+        await reportTaskError(s, data.job, error, epoch);
       }
     } else if (data?.job !== null) throw new Error('Malformed /next response.');
   } catch (error) {
@@ -177,10 +214,10 @@ async function pollOnce() {
     // Transient loopback/network failures should be retried by the next visible-tab poll/alarm.
     const message = error?.message || String(error);
     const tabUnavailable = /(?:No tab with id|invalid tab|navigated away from Gemini)/i.test(message);
-    if (s && (tabUnavailable || await isAuthFailure(error))) {
-      await clearState();
-      if (!fixedExtension()) await chrome.alarms.clear(ALARM);
-      try { await chrome.runtime.sendMessage({ type: 'PAIR_ERROR', error: message }); } catch { /* popup may be closed */ }
+    if (s && (tabUnavailable || await isAuthFailure(error)) && await clearStateIfCurrent(s, epoch)) {
+      if (epoch === lifecycleEpoch) {
+        try { await messageWithin(() => chrome.runtime.sendMessage({ type: 'PAIR_ERROR', error: message }), PAGE_IPC_TIMEOUT_MS, 'PAIR_ERROR'); } catch { /* popup may be closed */ }
+      }
     }
   } finally {
     polling = false;
@@ -188,7 +225,7 @@ async function pollOnce() {
 }
 async function isActive(s, id) {
   if (!s || typeof id !== 'string' || !id) return false;
-  const result = await post('check', s.token, { id });
+  const result = await post('check', s.token, { id }, 5000);
   return result?.active === true;
 }
 async function startPolling() {
@@ -212,7 +249,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       const s = await state();
       if (!s || sender.tab?.id !== s.tabId) return { active: false };
       const active = await isActive(s, msg.id);
-      return { active: active && epoch === lifecycleEpoch && !stopRequested && !(await chrome.storage[AREA].get(PAUSED))[PAUSED] };
+      const paused = (await chrome.storage[AREA].get(PAUSED))[PAUSED];
+      return { active: active && epoch === lifecycleEpoch && !stopRequested && !paused };
     }
     if (msg?.type === 'RECONNECT' && !sender.tab) {
       const epoch = ++lifecycleEpoch;
@@ -276,7 +314,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       if (!(await isActive(s, msg.payload?.id))) throw new Error('Task is no longer active; result discarded.');
       assertCurrent(epoch);
       if (stopRequested || (await chrome.storage[AREA].get(PAUSED))[PAUSED]) throw new Error('Automatic connection is stopped; result discarded.');
-      return await post('result', s.token, msg.payload);
+      assertCurrent(epoch);
+      return await post('result', s.token, msg.payload, 5000);
     }
     throw new Error('Unsupported request.');
   })().then(reply).catch(e => reply({ error: e.message }));
@@ -289,10 +328,10 @@ chrome.runtime.onInstalled.addListener(details => {
   if (details.reason === 'update' || details.reason === 'install') void startPolling();
 });
 chrome.tabs.onRemoved.addListener(async id => {
+  const epoch = lifecycleEpoch;
   const s = await state();
   if (s?.tabId === id) {
-    await clearState();
-    if (!fixedExtension()) await chrome.alarms.clear(ALARM);
+    await clearStateIfCurrent(s, epoch);
     // Fixed mode keeps its alarm and credential; the next open Gemini tab reconnects.
   }
 });

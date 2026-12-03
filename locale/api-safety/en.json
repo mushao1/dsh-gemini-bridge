@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Historical tool API compatibility",
+    "description": "Recover one exact undeclared-historical-tool API 400 per step by converting complete prior call batches and paired results into reference data. Supports Gemini and other obsolete tools. Keeps the raw log, invents no tools and never re-executes or resends them. Requires session query; unrelated gateway defects remain visible. Does not promise the first 400 can never occur."
+  }
+}

@@ -3,15 +3,34 @@
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const composerSelectors = ['rich-textarea [contenteditable="true"]', 'div[contenteditable="true"][role="textbox"]', 'textarea'];
 let pollInFlight = false;
-async function checkJob(id) {
-  const result = await chrome.runtime.sendMessage({ type: 'CHECK_JOB', id });
+const CHECK_TIMEOUT_MS = 7000;
+const RESULT_TIMEOUT_MS = 12000; // /check + /result each have a 5-second HTTP budget.
+function assertDeadline(deadline) {
+  if (Date.now() >= deadline) throw new Error('Task exceeded its 5-minute deadline; the question will not be resubmitted automatically.');
+}
+// A stalled extension message is not cancellable. Race only its acknowledgement, observe late
+// rejection, and never resume the timed-out caller (especially the authorization before click).
+async function sendMessageWithin(message, timeoutMs, deadline = Infinity) {
+  assertDeadline(deadline);
+  let timer;
+  try {
+    const result = await Promise.race([
+      Promise.resolve().then(() => chrome.runtime.sendMessage(message)),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${message.type} acknowledgement timed out.`)), Math.min(timeoutMs, deadline - Date.now())); }),
+    ]);
+    assertDeadline(deadline);
+    return result;
+  } finally { clearTimeout(timer); }
+}
+async function checkJob(id, deadline) {
+  const result = await sendMessageWithin({ type: 'CHECK_JOB', id }, CHECK_TIMEOUT_MS, deadline);
   return result?.active === true;
 }
 function pollTab() {
   if (pollInFlight) return;
   pollInFlight = true;
   try {
-    chrome.runtime.sendMessage({ type: 'POLL' }).catch(() => {}).finally(() => { pollInFlight = false; });
+    sendMessageWithin({ type: 'POLL' }, 30000).catch(() => {}).finally(() => { pollInFlight = false; });
   } catch { pollInFlight = false; /* old content script after an extension reload; refresh the page */ }
 }
 // Poll in the background too. MV3 alarms remain the fallback if Edge throttles page timers.
@@ -95,11 +114,13 @@ let activeRun = false;
 async function run(job) {
   if (activeRun) throw new Error('Another Gemini task is already running.');
   activeRun = true;
+  // Include both initial authorizations and every subsequent await in the same task budget.
+  const deadline = Date.now() + 300000;
   try {
     if (!/^https:\/\/gemini\.google\.com\//.test(location.href)) throw new Error('Page is not Gemini.');
     const prompt = typeof job?.prompt === 'string' ? job.prompt.trim() : '';
     if (!prompt || prompt.length > 20000) throw new Error('Prompt is empty or exceeds 20,000 characters.');
-    if (!(await checkJob(job.id))) throw new Error('Task is no longer active; refusing submission.');
+    if (!(await checkJob(job.id, deadline))) throw new Error('Task is no longer active; refusing submission.');
     let box = firstVisible(composerSelectors);
     if (box && composerText(box) && ownDraftText(box) !== undefined) {
       // A previous attempt left this adapter's own text behind (failed click); clear just that.
@@ -133,22 +154,23 @@ async function run(job) {
     rememberedDraft = prompt;
     const button = findSendButton(box);
     if (!button) throw new Error('Localized send button not found within this composer; task not sent and draft left untouched.');
-    if (!(await checkJob(job.id))) throw new Error('Task is no longer active; prompt not sent and draft left untouched.');
+    if (!(await checkJob(job.id, deadline))) throw new Error('Task is no longer active; prompt not sent and draft left untouched.');
     // Revalidate immediately before clicking in case UI state changed during authorization.
+    assertDeadline(deadline);
     if (!button.isConnected || button.disabled || button.getAttribute('aria-disabled') === 'true' || !box.isConnected || comparableText(composerText(box)) !== comparableText(prompt)) throw new Error('Composer changed before submission; task not sent and draft left untouched.');
     if (pageGenerating()) throw new Error('Gemini started generating before submission; task not sent.');
     button.click();
     // Gemini may queue or think for longer than 100 seconds before rendering its reply.
-    const deadline = Date.now() + 300000;
     let lastCheck = Date.now();
     let responseNode = null;
     let previousText = '';
     let stableSince = 0;
     while (Date.now() < deadline) {
-      await wait(650);
+      await wait(Math.min(650, deadline - Date.now()));
+      assertDeadline(deadline);
       if (Date.now() - lastCheck >= 2000) {
         lastCheck = Date.now();
-        if (!(await checkJob(job.id))) throw new Error('Task was stopped by the host while Gemini was responding.');
+        if (!(await checkJob(job.id, deadline))) throw new Error('Task was stopped by the host while Gemini was responding.');
       }
       const fresh = [...document.querySelectorAll('model-response')].find(node => !before.has(node) && node.isConnected && node.getClientRects().length && !node.closest('[aria-hidden="true"]'));
       if (!fresh) continue;
@@ -173,7 +195,7 @@ async function reportResult(payload) {
   // error payload after a lost acknowledgement. /result treats a duplicate as stale/409.
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const result = await chrome.runtime.sendMessage({ type: 'CONTENT_JOB', payload });
+      const result = await sendMessageWithin({ type: 'CONTENT_JOB', payload }, RESULT_TIMEOUT_MS);
       if (result?.error) throw new Error(result.error);
       if (result?.ok !== true) throw new Error('No acknowledgement for task result.');
       return result;
@@ -188,7 +210,7 @@ async function reportResult(payload) {
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg?.type === 'PING') {
     const box = firstVisible(composerSelectors);
-    reply({ ready: true, version: '0.1.3', busy: activeRun || pageGenerating(), composerEmpty: !!box && !composerText(box) });
+    reply({ ready: true, version: '0.1.9', busy: activeRun || pageGenerating(), composerEmpty: !!box && !composerText(box) });
     return;
   }
   if (msg?.type === 'ARE_YOU_VISIBLE') { reply({ visible: document.visibilityState === 'visible' }); return; }

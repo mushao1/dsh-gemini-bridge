@@ -1,6 +1,6 @@
 # DSH Gemini bridge
 
-Single-user local binding for DSH and an unpacked Microsoft Edge extension. Version 0.1.6 adds model-neutral proactive collaboration for writing, creative work and research, with goal/audience/draft context and result-integration rules. Fixed binding, automatic tab recovery and stable Gemini tool declarations remain supported.
+Single-user local binding for DSH and an unpacked Microsoft Edge extension. Version 0.1.10 makes the DSH enable button verify a real random-marker round trip after saving authority, with a 60-second check deadline and visible success/failure from the actual command outcome. Switch state, connection checks and actual consultation are distinct. Empty/page-label-only replies never count as successful consultation. The 0.1.9 bounded restore, browser IPC, cancellation and API-safety protections remain supported.
 
 ## 中文快速开始：本机固定绑定
 
@@ -12,12 +12,35 @@ Single-user local binding for DSH and an unpacked Microsoft Edge extension. Vers
 
 ### 开关与撤销
 
-- 「本机绑定状态」或 `/gemini-status`：查看 Host 的绑定、开关及忙碌状态；网页是否就绪查看扩展弹窗。
-- `/gemini-on` /「开启自动咨询」：开启并记住开关；撤销后的重新授权也用它。无需配对码。
+- 「本机绑定状态」或 `/gemini-status`：分别显示绑定、开关、忙碌、最近连通检测、最近实际咨询（插件本次运行跨会话的最近一次记录）。网页是否就绪查看扩展弹窗。
+- 「开启自动咨询」：执行 `/gemini-on-check`，保存开关后立即发送随机标记检测真实收发，等待结果；失败不会自动重发。`/gemini-on` 保留为只开启并保存开关的兼容命令，不发送检测。撤销后的重新授权也可用它。无需配对码。
 - `/gemini-off` /「关闭桥接」：立即停止等待，重启后仍关闭。自动连接不会越过此开关。已经发到 Google 的内容无法撤回。
 - `/gemini-unpair`：撤销固定绑定并保存撤销标记。扩展重试或重启不会复活授权；恢复需 `/gemini-on`。
 - 扩展 **Disconnect**：停止并记住本地自动恢复，同时请求 Host 撤销。若 Host 离线，弹窗会说明远端撤销未确认；在 DSH 使用 `/gemini-unpair` 可确认撤销。恢复先运行 `/gemini-on`，再在扩展点 **Connect this computer**。
 - `/gemini-pair` 只为不带固定 ID 的旧扩展保留。新版扩展不走手动码流程，正常使用不要运行它。
+
+## 点击开启后的真实检测（0.1.10）
+
+1. 在 DSH 点击「开启自动咨询」：先保存开关，再显示「开启并验证中…」。检测只向 Google 发送新的随机测试标记，不读取或发送 DSH 会话、文件；该测试消息可能留在你当前的 Gemini 对话中。
+2. **准确匹配本次标记**才显示「检测成功」。空回复、只有网页标题、旧标记、问题回显都不能冒充成功。
+3. 未被扩展领取仍在45秒失败；已领取的检测最多60秒结束等待。失败不自动重发；若开关保存成功但检测失败，会分别告知，**不会自动关闭开关或重试**。若保存本身失败，会说明「检测未开始」。恢复/保存开关各有原有10秒/35秒等待上限，不包含在60秒检测期限里。
+4. DSH 命令结果和输入区下方显示实际结果及原因；输入区读取此会话已加载的命令记录，不把“处理中消失”当成功。点击新检测会隐藏旧成功；后续开启/关闭等控制命令也会隐藏旧检测徽标。历史结果只代表当时收发成功，不是实时在线状态。
+5. 「本机绑定状态」另显示最近真实检测和最近实际咨询。检测不会记成实际咨询；后者是本次插件运行跨会话最近一次工具调用/手动提问，记录时间及成功/失败，不保存问题/回复正文，不保证当前任务已咨询。查看当前任务的工具调用仍是直接证据。
+
+`/gemini-on-check` 与按钮相同；`/gemini-check` 仅验证现有授权，**不自动开启或重新授权**。`/gemini-on` 保持兼容，只保存开关，不发检测。已有请求运行时拒绝开始新检测，不取消原请求；关闭、撤销或取消会使未完成检测失效。
+
+**0.1.10 更新生效：**此版本只改变 DSH Host/Client，不要求更新已经重载过的0.1.9 Edge扩展。已有本地链接安装需完全退出并重新打开 DSH，再刷新原 DSH 页面，才能确认载入新模块；插件列表版本号变化不等于正在运行的模块已更新。若你仍使用更旧的扩展，请先按0.1.9步骤重载扩展并刷新 Gemini。没有增加自动浏览器启动、自动前台切换或后台定时检测。
+
+## 断连与等待保护（0.1.9）
+
+- 主机绑定/凭据恢复最多等待 **10 秒**，工具和状态命令在恢复期间响应取消。关闭、撤销会先立即关闭进程内授权，再尝试保存状态，不排在恢复之后。
+- 凭据保存最多等待 **35 秒**（涵盖安装版本的 30 秒写锁等待）；失败不声称已保存。超时后本插件生命周期保持不可用，迟到的回调不能重新授予进程内权限。凭据服务没有取消提交的 API：如果提交已经开始，持久状态可能变化，因此会明确报告“持久状态未确认”，而不是保证重启后的保存结果。
+- 未被扩展领取的问题 **45 秒**后失败，确认未发送。已领取任务最多 **6 分钟**后结束 Host 等待；此时问题可能已发到 Google，不能自动重发。
+- 网页执行从接收任务起计算 **5 分钟**，包含授权检查；单次授权消息最多 **7 秒**，结果上传消息最多 **12 秒**，只允许最多三次重传同一结果。worker 等待网页回复最多 **345 秒**，超时释放接收锁。检查/结果 HTTP 最多 **5 秒**；普通接收长轮询仍有 26 秒网络上限。
+- 旧连接迟到的失败不会删除新连接。任何超时都不会再次点击发送；网页或 worker 解锁后可处理后续由用户决定的新请求。
+- DSH 表单的“收起”只收起输入表单，不代表取消已发送的问题。DSH 停止按钮停止正在运行的会话回合；不保证独立的 `/gemini` 命令等待期间有此按钮。命令等待靠上述期限结束。
+
+**更新生效：** 此版本同时修改 Host、Client 和 Edge 扩展。按插件安装结果要求重启 DSH；刷新原 DSH 页面。在 `edge://extensions` 重载本项目扩展，再刷新 Gemini 标签页。不需要开启桥接或重新授权；已保存的关闭/撤销状态仍优先。离线故障测试通过不等于已经验证当前 Google 网页布局、登录和生成能力。
 
 ## Requirements and installation
 
@@ -27,13 +50,15 @@ Single-user local binding for DSH and an unpacked Microsoft Edge extension. Vers
 
 Install this directory through DSH **Plugins → Add plugin**. Load `edge/` as an unpacked extension in Edge, refresh Gemini, and leave it open. The pinned extension automatically connects without a code. The requested single-user mode starts enabled on its first binding; a saved pause or revocation takes priority. On/off preferences survive DSH restart. The extension's **Connect this computer** button is a manual recovery control, not a normal startup requirement.
 
-## 主模型主动协作（0.1.6）
+## 主模型主动协作（0.1.8）
 
-在当前 DSH profile 中，主模型不必等待你说“去问 Gemini”：桥接开启且代理有工具权限时，重要文案、创意策划、跨领域研究或明显知识盲区会被明确提示优先选择一次有增益的咨询。主模型自行整理目标、受众、约束和最小必要草稿，向 Gemini 提问，提取好措辞/新视角/建议，再回到原任务改写、执行和交付；不是只把回复贴给你。简单改字、固定格式和确定性代码/计算通常跳过。
+不再只是“自己不懂时可以问”：重要文案、文章/邮件/报告/PPT内容、创意策划、复杂知识解释、跨领域研究、方案比较/架构设计，默认在初稿或定方案前调用一次 `consult_gemini`，即使主模型自己会做也应利用第二视角。写作取更好的措辞和结构，研究补概念/反例/检索线索，方案找遗漏约束和取舍。交付前自检是否实际咨询、整合；简单确定性任务、用户禁止外发、不能安全摘要、已有同子任务结果或本轮失败则跳过。
 
-这通过 Host 的模型无关 system-prompt section 与工具描述实现，适用于此 DSH 中能调用这些工具的不同主模型，不会改动其他应用的模型。实际是否调用仍取决于模型判断；不是每次 API 请求强制 `tool_choice`。默认一个子任务一次，父子代理共享已有结果；忙碌、关闭或失败时停止并继续独立完成。
+三层提示：更明确的工具描述；靠后的模型无关 system-prompt 规则；有普通用户输入的首个任务步骤额外附一条简短、本地、可回放的协作提醒。提醒不会抓取会话、分类后直接外发或自行创建 Gemini 请求，不在每个工具步骤重复。模型仍负责判断例外、整理脱敏摘要、调用和交付；不是强制每次 API `tool_choice`，不能保证所有模型必然遵守。不同 DSH 主模型共享该策略，其他应用不受影响。
 
-仅外发必要、脱敏的非敏感摘录，不自动抓取完整文件/会话。Gemini 的文案和创意是候选，事实不是保证：重要数据/日期/引用需要主模型独立查证，无法确认明确标注。`/gemini-off` 关闭后会提示主模型不使用顾问，同时保留历史工具声明。
+只有近期**认证的 `/next` 接收轮询**才提示自动协作可用；保存绑定或打开开关不等于网页在线，也不保证 Gemini 能生成。无扩展接收时提示独立完成；手动测试仍可入队等待45秒。45秒没有领取的问题明确失败且未发送到 Gemini；已领取仍保留6分钟生成期限并说明可能已发送，不自动重发。`/gemini-status` 分别显示授权、忙碌和近期接收状态。
+
+仅外发必要、脱敏的非敏感摘录，不自动抓取完整文件/会话。隐私判断由主模型负责，插件不是任意秘密的自动检测器。脱敏不能只是删姓名：若摘要仍暴露未公开意图、专有方案逻辑或可交叉识别的组合特征，就应改成可公开的抽象问题，做不到则不外发。Gemini 的文案和创意是候选，重要数据/日期/引用要独立核查，无法确认明确标注。父子代理共享结果，每个子任务默认一次；失败不重试。桌面成功状态通知不包含问题/答案摘录。`/gemini-off` 保留历史工具声明，并阻止发送及主动提醒。
 
 ## Proactive tools
 
@@ -49,11 +74,15 @@ Only the selected question is forwarded; attachments and unrelated DSH conversat
 
 Three tool schemas stay registered while the plugin is loaded, including when the bridge is off, unpaired, restoring credentials or its local listener is unavailable. This is **not** permission to send: execution awaits restoration and checks the listener, enabled state and pairing before any task enters the queue. An unavailable bridge returns a normal tool error; the model must not retry or enable it without user permission.
 
-Some Responses gateways validate every historical `function_call` against the current top-level `tools` list. Removing `verify_with_gemini` after it was used can therefore break an unrelated later request with `tool "verify_with_gemini" in namespace "" was not declared`. The empty namespace is the flat function declaration used by this plugin, not a missing MCP prefix. Use `/gemini-off` or `/gemini-unpair` to stop sending while retaining the declarations.
+These are **local DSH functions**, not tools the API vendor must implement. DSH declares them in its request and executes them locally. The empty namespace is the flat function declaration, not a missing MCP prefix. A prompt mentioning a tool is not a declaration; only the current admitted executor schemas count.
 
-**Disabling or uninstalling the entire plugin is different:** DSH removes all of its registrations. An existing session that called Gemini can then fail on such a gateway. Re-enable the plugin and use `/gemini-off` instead, or start a genuinely new session without those historical calls after disabling/uninstalling. No session history needs to be deleted or rewritten.
+Some Responses gateways validate historical `function_call` names against today's `tools`. The separate `dsh-gemini-api-safety` Host row handles the exact HTTP 400 `tool "…" in namespace "" was not declared` **only when that historical name is absent from the failed request's committed header**. It reads the current surface through the supported session-query service, converts the affected complete assistant batch and all of its paired results into clearly marked historical reference data, and retries the model request once. This applies to other obsolete tools too, not only Gemini. The original append-only log and human transcript remain intact; current tools, unrelated messages and durable image/file references are preserved. Opaque reasoning/replay is not forged into user data. Unknown block types, unfinished/ambiguous batches, stale reads and unrelated errors are left untouched.
 
-After updating a linked local install, enable/reload its Host row in DSH Plugins (or restart DSH if it was already active), then refresh the existing DSH page if needed. No MCP server restart or Edge extension update is needed for this Host-only fix; the existing on/off/revocation preference is preserved.
+This is request compatibility recovery, **not a promise that the gateway can never return its first 400**. No tool is re-executed, no Gemini question is resent, no fake function is registered, no frozen request/adapter is monkey-patched, and no API credential or vendor setting is changed. A name already declared but rejected by the gateway is a separate adapter/server problem and is not hidden. Recovery requires the safety row and the existing session-query service to stay active; failure to recover preserves the original error instead of looping.
+
+Use `/gemini-off` or `/gemini-unpair` to stop sending while retaining declarations. Disabling only the bridge Host row leaves the separately installed safety row available. Disabling or uninstalling the whole bundle removes both; use a new session for old-history errors if neither protection is active.
+
+After installation, read its activation result. If replacing an already installed JavaScript generation requires a restart, restart DSH; refresh the existing DSH page for the changed Client controls. The API-safety-only change did not require an extension update; version 0.1.9 does require reloading the updated Edge extension and refreshing Gemini. Existing on/off/revocation preferences are preserved.
 
 ## Local trust and limitations
 
@@ -66,7 +95,7 @@ This is Gemini UI automation, not Google's API. Current rich-editor layout, resp
 ## Checks
 
 ```sh
-node --test host.test.js client.test.js edge.test.js dsh.integration.test.js
+node --test api-safety.test.js api-safety.integration.test.js collaboration.test.js host.test.js host-timeout.test.js connection-check.test.js client.test.js edge.test.js edge-timeout.test.js dsh.integration.test.js
 ```
 
-Regression tests cover credential reuse and origin pinning, restart/on/off/revocation, stale enable vs. pause, tab recovery and draft protection, cancellation and result delivery. The offline DSH integration tests exercise the installed Cordis registry, step-owned tool resolution, prompt assembly and Responses conversion; no model or Google request is sent. Desktop's ASAR files require the running Electron executable with `ELECTRON_RUN_AS_NODE=1`; ordinary Node explicitly skips these three integration checks. Use `DSH_NODE_EXECUTABLE` to import the integration test module with the same redirected-process invocation described by the installed `dsh-doc` skill. Fixture tests do not prove the current signed-in Gemini page works. No separate browser is launched for testing.
+Regression tests cover credential reuse and origin pinning, restart/on/off/revocation, stale enable vs. pause, tab recovery and draft protection, cancellation and result delivery. The offline DSH integration tests exercise the installed Cordis registry, step-owned tool resolution, prompt assembly and Responses conversion; no model or Google request is sent. Desktop's ASAR files require the running Electron executable with `ELECTRON_RUN_AS_NODE=1`; ordinary Node explicitly skips these seven installed-runtime integration checks. Use `DSH_NODE_EXECUTABLE` to import the integration test module with the same redirected-process invocation described by the installed `dsh-doc` skill. Fixture tests do not prove the current signed-in Gemini page works. No separate browser is launched for testing.

@@ -28,11 +28,13 @@ async function start(baseDir, credentials) {
   const commands = new Map();
   const tools = new Map();
   const sections = new Map();
+  const listeners = new Map();
   let dispose;
   const context = {
     logger: () => ({ error() {}, info() {}, warn() {} }),
     get(name) { return name === 'baseDir' ? baseDir : name === 'credentials' ? credentials : undefined; },
     systemPrompt: { section(def) { sections.set(def.name, def); } },
+    on(name, handler) { listeners.set(name, handler); return () => listeners.delete(name); },
     commands: { register(def) { commands.set(def.name, def); return () => commands.delete(def.name); } },
     tools: { get(name) { return tools.get(name)?.def; }, register(def, options = {}) { tools.set(def.name, { def, options }); return () => tools.delete(def.name); } },
     effect(fn) { dispose = fn(); }
@@ -43,7 +45,7 @@ async function start(baseDir, credentials) {
   // The listener opens synchronously inside effect(); wait until it accepts connections so a restart on
   // the same port cannot race the previous instance's close.
   await until(() => fetch(`${API}/state`, { method: 'POST', headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: '{}' }).then(() => true, () => false));
-  return { commands, tools, sections, invoke, pairingCode, stop() { dispose?.(); } };
+  return { commands, tools, sections, listeners, invoke, pairingCode, stop() { dispose?.(); listeners.clear(); } };
 }
 
 /** Pair this instance and return the session token. */
@@ -351,7 +353,12 @@ test('proactive consultation sends the task brief and drafts and preserves polic
     assert.equal(section.interpolate, false);
     assert.match(section.text({}), /不要调用 Gemini/);
     const binding = await (await bind()).json();
+    assert.match(section.text({}), /没有近期扩展接收轮询/, 'saved authority does not imply a receiving browser');
+    assert.match((await bridge.invoke('gemini-status')).text, /没有近期扩展接收轮询/);
+    await fixedPost('next', binding.token);
     assert.match(section.text({}), /重要文案/);
+    assert.match(section.text({}), /默认在初稿或定方案前执行一次 consult_gemini/);
+    assert.match(section.text({}), /交付前自检/);
     assert.match(section.text({}), /统一改写或执行/);
     for (const name of ['ask_gemini', 'consult_gemini']) {
       const answer = bridge.tools.get(name).def.execute({
@@ -395,13 +402,15 @@ test('tool declarations do not race credential restoration and no execution bypa
   let release;
   const restored = new Promise(resolve => { release = resolve; });
   const tools = new Map();
+  let hook;
   const credentials = { readRecord: () => restored };
   apply({
     logger: () => ({ error() {}, info() {}, warn() {} }),
     get: name => name === 'credentials' ? credentials : undefined,
     systemPrompt: { section() {} },
+    on(name, listener) { if (name === 'agent/pre-step') hook = listener; },
     commands: { register() {} },
-    tools: { register(def, options) { tools.set(def.name, { def, options }); } },
+    tools: { get(name) { return tools.get(name)?.def; }, register(def, options) { tools.set(def.name, { def, options }); } },
     // This fixture isolates initialization; no listener, task or credential write is started.
     effect() {},
   });
@@ -412,9 +421,110 @@ test('tool declarations do not race credential restoration and no execution bypa
   const rejected = assert.rejects(attempt, /绑定无法恢复/).then(() => { settled = true; });
   for (let i = 0; i < 10; i++) await Promise.resolve();
   assert.equal(settled, false, 'execution waits for restoration instead of racing it');
+  const decision = { kind: 'enter', messages: [{ source: { kind: 'user' } }] };
+  assert.equal(await hook({ agent: {}, step: 1, signal: new AbortController().signal }, async () => decision), decision, 'unrelated work is not blocked by hung credential restoration');
   release({ kind: 'grant', payload: { invalid: true } });
   await rejected;
   assert.equal(tools.size, 3, 'a restoration failure does not remove schemas needed by historical calls');
+});
+
+test('undelivered work fails after 45 seconds and cannot be collected by a late receiver', async t => {
+  const bridge = await start(undefined, memoryCredentials());
+  try {
+    const binding = await (await bind()).json();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const asking = bridge.tools.get('consult_gemini').def.execute({ question: 'Not sent without a receiver' }, { signal: new AbortController().signal });
+    const rejected = assert.rejects(asking, /45 秒.*本次问题未发送到 Gemini/);
+    for (let n = 0; n < 10; n++) await Promise.resolve();
+    t.mock.timers.tick(45000);
+    await rejected;
+    t.mock.timers.reset();
+    assert.equal((await (await fixedPost('state', binding.token)).json()).busy, false);
+    assert.match(bridge.sections.get('dsh-gemini-bridge:collaboration').text({}), /没有近期扩展接收轮询/);
+    assert.equal((await (await fixedPost('next', binding.token)).json()).job, null, 'late polling cannot deliver the expired prompt');
+  } finally { t.mock.timers.reset(); bridge.stop(); }
+});
+
+test('delivered work is not cancelled by the shorter delivery deadline', async t => {
+  const bridge = await start(undefined, memoryCredentials());
+  try {
+    const binding = await (await bind()).json();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let settled = false;
+    const asking = bridge.tools.get('consult_gemini').def.execute({ question: 'Long generation is allowed' }, { signal: new AbortController().signal });
+    asking.then(() => { settled = true; }, () => { settled = true; });
+    const job = (await (await fixedPost('next', binding.token, { wait: true })).json()).job;
+    t.mock.timers.tick(45000);
+    for (let n = 0; n < 10; n++) await Promise.resolve();
+    assert.equal(settled, false);
+    t.mock.timers.reset();
+    assert.equal((await (await fixedPost('check', binding.token, { id: job.id })).json()).active, true);
+    await fixedPost('result', binding.token, { id: job.id, answer: 'Completed once' });
+    assert.deepEqual(await asking, { answer: 'Completed once' });
+  } finally { t.mock.timers.reset(); bridge.stop(); }
+});
+
+test('a delivered task without an answer settles at six minutes and discards a late result', async t => {
+  const bridge = await start(undefined, memoryCredentials());
+  try {
+    const binding = await (await bind()).json();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const asking = bridge.tools.get('consult_gemini').def.execute({ question: 'Offline timeout fixture' }, { signal: new AbortController().signal });
+    const rejected = assert.rejects(asking, /等待 Gemini 超时.*可能已经发送/);
+    const job = (await (await fixedPost('next', binding.token, { wait: true })).json()).job;
+    t.mock.timers.tick(360000);
+    await rejected;
+    t.mock.timers.reset();
+    assert.equal((await (await fixedPost('state', binding.token)).json()).busy, false);
+    assert.equal((await (await fixedPost('check', binding.token, { id: job.id })).json()).active, false);
+    assert.deepEqual(await (await fixedPost('result', binding.token, { id: job.id, answer: 'Late offline answer' })).json(), { ok: true, stale: true });
+  } finally { t.mock.timers.reset(); bridge.stop(); }
+});
+
+test('local task-boundary reminder preserves pre-step decisions and does not send or repeat per step', async () => {
+  const bridge = await start(undefined, memoryCredentials());
+  try {
+    const binding = await (await bind()).json();
+    const hook = bridge.listeners.get('agent/pre-step');
+    const signal = new AbortController().signal;
+    const human = Object.freeze({ id: 'human', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'PRIVATE TASK MUST NOT BE COPIED' }] });
+    const decision = { kind: 'enter', messages: [human], startsRequestSeries: true, extra: 'preserved' };
+    const run = (step, result = decision, customSignal = signal) => hook({ agent: {}, step, signal: customSignal }, async () => result);
+    assert.equal(await run(1), decision, 'no reminder when no receiver polls');
+    await fixedPost('next', binding.token);
+    const reminded = await run(1);
+    assert.equal(reminded.messages.length, 2);
+    assert.equal(reminded.messages[0], human);
+    assert.equal(reminded.startsRequestSeries, true);
+    assert.equal(reminded.extra, 'preserved');
+    const notice = reminded.messages[1];
+    assert.match(notice.id, /^[0-9a-f-]{36}$/);
+    assert.equal(notice.source.form, 'notice');
+    assert.match(notice.content[0].text, /初稿或定方案前调用一次/);
+    assert.equal(notice.content[0].text.includes('PRIVATE TASK'), false);
+    assert.equal((await (await fixedPost('state', binding.token)).json()).busy, false, 'hook never enqueues');
+    assert.equal(await run(2), decision, 'continuation steps are not nagged');
+    assert.equal(await run(1, reminded), reminded, 'same message batch is not reminded twice');
+    const rejected = { kind: 'reject' };
+    assert.equal(await run(1, rejected), rejected);
+    const empty = { kind: 'enter', messages: [] };
+    assert.equal(await run(1, empty), empty, 'do not resurrect an empty step');
+    const relay = { kind: 'enter', messages: [{ ...human, source: { kind: 'agent-relay' } }] };
+    assert.equal(await run(1, relay), relay, 'delegated/automatic context does not trigger a new reminder');
+    const consult = bridge.tools.get('consult_gemini');
+    const ask = bridge.tools.get('ask_gemini');
+    bridge.tools.delete('consult_gemini');
+    assert.match((await run(1)).messages[1].content[0].text, /调用一次 ask_gemini/, 'ask is a safe fallback when consult is restricted');
+    bridge.tools.delete('ask_gemini');
+    assert.equal(await run(1), decision, 'verify-only agents get no writing reminder');
+    assert.match(bridge.sections.get('dsh-gemini-bridge:collaboration').text({}), /只获准使用 verify_with_gemini/);
+    bridge.tools.set('consult_gemini', consult);
+    bridge.tools.set('ask_gemini', ask);
+    const abort = new AbortController(); abort.abort();
+    assert.equal(await run(1, decision, abort.signal), decision);
+    await bridge.invoke('gemini-off');
+    assert.equal(await run(1), decision, 'off always wins');
+  } finally { bridge.stop(); }
 });
 
 function postWithOrigin(path, token, body, origin) {

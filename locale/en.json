@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "DSH Gemini bridge",
-    "description": "Single-user local binding: the pinned Edge extension automatically connects Gemini without codes and resumes after restarts. The requested local mode initially enables consultation; saved off and revocation states take priority. Questions go to Google; no cookies are read. Not isolation against malicious local programs. Independently verify important claims."
+    "description": "Proactive Gemini writing, knowledge and planning collaboration through tool guidance, a local task-boundary reminder and a delivery self-check. Skip simple work or prohibited sharing. Fixed local binding remembers on/off; the enable button verifies a real random-marker round trip with a 60-second check deadline. Switch state, check outcome and actual consultation are distinct; a check is not proof the task consulted Gemini. Undelivered questions fail after 45 seconds. Questions go to Google; send no secrets and verify facts independently. Model compliance and page readiness are not guaranteed. Not isolation against malicious local programs."
   }
 }
