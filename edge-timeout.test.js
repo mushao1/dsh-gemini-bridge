@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
-const contentSource = await readFile(new URL('./edge/content.js', import.meta.url), 'utf8');
+const contentRawSource = await readFile(new URL('./edge/content.js', import.meta.url), 'utf8');
+// Unwrap only the lexical isolation; production duplicate-injection behavior is tested separately.
+const contentSource = contentRawSource.replace("if (globalThis.__dshGeminiPageAdapter?.runtime === chrome.runtime) return;\n", '').replace(/^\(\(\) => \{\n/, '').replace(/\n\}\)\(\);\s*$/, '');
 const workerSource = await readFile(new URL('./edge/service-worker.js', import.meta.url), 'utf8');
 const KEY = 'dshGeminiPair';
 const TOKEN = 'a'.repeat(64);
@@ -84,12 +86,13 @@ function content({ send = async message => message.type === 'CHECK_JOB' ? { acti
     message(message) { return observed(new Promise(resolve => handler(message, {}, resolve))); },
   };
 }
-async function worker({ receive = async () => ({ ready: true, composerEmpty: true }), host, runtimeSend = async () => {}, getTab = async id => ({ id, url: 'https://gemini.google.com/app' }) } = {}) {
+async function worker({ receive = async () => ({ ready: true, composerEmpty: true }), host, executeScript, runtimeSend = async () => {}, getTab = async id => ({ id, url: 'https://gemini.google.com/app' }) } = {}) {
   const clock = fakeClock();
   const calls = [], messages = [], notifications = [], removed = [], clears = [];
   const store = {};
   let handler, onRemoved;
   const chrome = {
+    ...(executeScript ? { scripting: { executeScript } } : {}),
     storage: { local: {
       async get(key) { return { [key]: store[key] }; },
       async set(values) { Object.assign(store, values); },
@@ -358,4 +361,28 @@ test('current auth error releases polling even if PAIR_ERROR has no acknowledgem
   assert.equal(w.polling, false);
   assert.equal(w.store[KEY], undefined);
   assert.equal(w.notifications.length, 1);
+});
+
+test('a stalled adapter installation expires in five seconds and a late completion never delivers a task', async () => {
+  const gate = deferred();
+  let ready = false;
+  const w = await worker({
+    executeScript: async () => { await gate.promise; ready = true; },
+    receive: async (id, message) => {
+      if (message.type === 'PING') { if (!ready) throw new Error('Receiving end does not exist'); return { ready: true, composerEmpty: true }; }
+      return { ok: true };
+    },
+  });
+  const reconnect = w.message({ type: 'RECONNECT', tabId: 7 });
+  await w.clock.advance(5000);
+  assert.equal(reconnect.settled, true);
+  assert.match(reconnect.value.error, /installation.*timed out/i);
+  assert.equal(vm.runInContext('adapterRepairs.size', w.context), 0);
+  gate.resolve();
+  await drain();
+  assert.equal(w.messages.some(message => message.type === 'RUN_JOB'), false);
+  assert.equal(w.calls.some(call => call.path === 'next'), false);
+  const nextAttempt = w.message({ type: 'RECONNECT', tabId: 7 });
+  await drain();
+  assert.equal(nextAttempt.value.ok, true);
 });

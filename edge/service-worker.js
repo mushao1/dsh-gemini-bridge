@@ -13,6 +13,33 @@ let recovering;
 let lifecycleEpoch = 0;
 let stopRequested = false;
 let storageQueue = Promise.resolve();
+let connectionIssue;
+const adapterRepairs = new Map();
+// Repair only the page adapter. This never submits or replays a Gemini task.
+async function pageAdapter(tabId, budgetMs = PAGE_IPC_TIMEOUT_MS) {
+  if (adapterRepairs.has(tabId)) return await adapterRepairs.get(tabId);
+  const repair = (async () => {
+    const deadline = Date.now() + budgetMs;
+    const remaining = () => Math.max(1, deadline - Date.now());
+    const ping = ms => messageWithin(() => chrome.tabs.sendMessage(tabId, { type: 'PING' }), ms, 'PING');
+    let firstError;
+    try {
+      const page = await ping(chrome.scripting?.executeScript ? Math.min(1000, remaining()) : remaining());
+      if (page?.ready === true) return page;
+    } catch (error) { firstError = error; }
+    if (!chrome.scripting?.executeScript || Date.now() >= deadline) throw new Error('Gemini page adapter unavailable. Refresh the Gemini tab after reloading the extension, then reconnect.' + (firstError ? ' ' + firstError.message : ''));
+    // Recheck the exact tab before injecting. Never open, navigate, activate or clear it.
+    const tab = await messageWithin(() => chrome.tabs.get(tabId), remaining(), 'tabs.get');
+    if (!isGemini(tab)) throw new Error('Paired tab navigated away from Gemini.');
+    await messageWithin(() => chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] }), remaining(), 'Adapter installation');
+    if (Date.now() >= deadline) throw new Error('Gemini page adapter installation timed out.');
+    const page = await ping(remaining());
+    if (page?.ready !== true) throw new Error('Gemini page adapter did not respond after installation. Check extension site access for gemini.google.com.');
+    return page;
+  })();
+  adapterRepairs.set(tabId, repair);
+  try { return await repair; } finally { if (adapterRepairs.get(tabId) === repair) adapterRepairs.delete(tabId); }
+}
 const PAGE_IPC_TIMEOUT_MS = 5000;
 // run() has a 300-second deadline, followed by at most 3 * 12-second result uploads
 // and 1.5 seconds of retry backoff. Leave 7.5 seconds of acknowledgement headroom.
@@ -36,22 +63,28 @@ function assertCurrent(epoch) {
 }
 const isGemini = tab => !!tab?.url && /^https:\/\/gemini\.google\.com\//.test(tab.url);
 const fixedExtension = () => pairingOrigin() === FIXED_ORIGIN;
+// Fixed single-machine mode has one switch: the Host. Legacy pause must not
+// require a second browser-side connect click after DSH is enabled again.
+const locallyPaused = async () => !fixedExtension() && !!(await chrome.storage[AREA].get(PAUSED))[PAUSED];
 
 /** Resolve once for all popup/alarm callers; never switch an existing live tab. */
-async function automaticState() {
+async function automaticState(pollOwner = false) {
+  // A status view must not change the tab identity while its receiver owns /next.
+  // Only the next poll may select a replacement after the previous poll settles.
+  if (polling && !pollOwner) return await state();
   if (stopRequested) return null;
   if (!fixedExtension()) return await state();
-  if ((await chrome.storage[AREA].get(PAUSED))[PAUSED]) return null;
+  if ((await locallyPaused())) return null;
   if (recovering) return await recovering;
   const epoch = lifecycleEpoch;
   recovering = (async () => {
     const saved = await state() || (await chrome.storage[AREA].get(PAIR_MEMORY))[PAIR_MEMORY];
     // The pinned extension origin may recover the SAME machine token, not rotate it.
     // The Host remembers off/revoked preferences; /bind never re-enables a saved off.
-    const binding = await post('bind', undefined);
+    const binding = await post('bind', undefined, {}, 5000);
     if (!binding?.ok || !/^[0-9a-f]{64}$/.test(binding.token || '')) throw new Error('Invalid fixed binding response.');
-    const host = await post('state', binding.token);
-    if ((await chrome.storage[AREA].get(PAUSED))[PAUSED]) return null;
+    const host = await post('state', binding.token, {}, 5000);
+    if ((await locallyPaused())) return null;
     if (Number.isInteger(saved?.tabId)) {
       // A timeout is not evidence that the old tab vanished: do not switch tabs on it.
       const tab = await messageWithin(() => chrome.tabs.get(saved.tabId), PAGE_IPC_TIMEOUT_MS, 'tabs.get').catch(error => {
@@ -63,7 +96,8 @@ async function automaticState() {
         await setState(active, epoch);
         return active;
       }
-      if (tab) return null; // Navigating an existing bound tab is not consent to switch tabs.
+      // In single-machine mode an old non-Gemini tab must not strand the connection.
+      // The delivered-task guard below still prevents moving any in-flight work.
     }
     // A delivered request belongs to the old tab even if it vanished. An undelivered
     // request can safely wait for a replacement; it has not touched Gemini yet.
@@ -72,17 +106,20 @@ async function automaticState() {
     // Prefer the foreground candidate, then deterministic tab ID; do not activate tabs.
     tabs.sort((a, b) => Number(b.active) - Number(a.active) || a.id - b.id);
     const scanDeadline = Date.now() + PAGE_IPC_TIMEOUT_MS;
+    let issue = tabs.length ? 'Gemini 页面尚未就绪：请登录并保留一个空输入框、非生成中的 Gemini 页面。' : '没有找到 Gemini 标签页，请打开 https://gemini.google.com/ 并登录。';
     for (const tab of tabs) {
       if (Date.now() >= scanDeadline) break; // One scan budget, not 5 seconds per stalled tab.
       assertCurrent(epoch);
       if (!isGemini(tab)) continue;
-      const page = await messageWithin(() => chrome.tabs.sendMessage(tab.id, { type: 'PING' }), scanDeadline - Date.now(), 'PING').catch(() => null);
+      const page = await pageAdapter(tab.id, scanDeadline - Date.now()).catch(error => { issue = error.message; return null; });
       if (page?.ready !== true || page.busy || page.composerEmpty !== true) continue;
       const active = { token: binding.token, tabId: tab.id, pairedAt: saved?.pairedAt ?? Date.now(), fixed: true };
-      if ((await chrome.storage[AREA].get(PAUSED))[PAUSED]) return null;
+      if ((await locallyPaused())) return null;
       await setState(active, epoch);
+      connectionIssue = undefined;
       return active;
     }
+    connectionIssue = issue;
     // Keep the credential but not a dead tab id. A later content poll/alarm retries.
     await mutateStorage(async () => {
       assertCurrent(epoch);
@@ -145,24 +182,21 @@ async function checkTab(tabId) {
   if (!Number.isInteger(tabId)) throw new Error('Select your Gemini tab first.');
   const tab = await messageWithin(() => chrome.tabs.get(tabId), PAGE_IPC_TIMEOUT_MS, 'tabs.get');
   if (!tab.url || !/^https:\/\/gemini\.google\.com\//.test(tab.url)) throw new Error('Select a gemini.google.com tab first.');
-  const ready = await messageWithin(() => chrome.tabs.sendMessage(tabId, { type: 'PING' }), PAGE_IPC_TIMEOUT_MS, 'PING').catch(() => null);
-  if (ready?.ready !== true) throw new Error('Gemini page adapter unavailable. Refresh the Gemini tab after reloading the extension, then reconnect.');
-  return ready;
+  return await pageAdapter(tabId);
 }
 async function status(tabId) {
-  const paused = !!(await chrome.storage[AREA].get(PAUSED))[PAUSED];
   let s;
   try { s = await automaticState(); }
   catch (error) { return { paired: false, fixed: fixedExtension(), hostOnline: false, error: error.message }; }
-  if (fixedExtension() && !s) return { paired: false, fixed: true, paused, error: paused ? 'Automatic connection stopped. Click Connect this computer after /gemini-on to resume.' : 'Open a Gemini tab with an empty composer; it connects automatically.' };
+  if (fixedExtension() && !s) return { paired: false, fixed: true, hostOnline: polling ? undefined : true, error: connectionIssue || '打开并登录 Gemini 后自动连接；咨询开关由 DSH 统一控制，无需点击连接。' };
   if (!s) {
     // Paired before, but the credential is gone (new extension origin after a reload, cleared storage).
     const previous = (await chrome.storage[AREA].get(PAIR_MEMORY))[PAIR_MEMORY];
     return { paired: false, reconnectable: /^[0-9a-f]{64}$/i.test(previous?.token || '') };
   }
   try {
-    const host = await post('state', s.token, {});
-    const page = await checkTab(s.tabId).then(() => ({ contentOnline: true }), error => ({ contentOnline: false, error: error.message }));
+    const host = await post('state', s.token, {}, 5000);
+    const page = await checkTab(s.tabId).then(page => ({ contentOnline: true, adapterVersion: page.version, pageBusy: page.busy === true, composerAvailable: page.composerAvailable, composerEmpty: page.composerEmpty === true }), error => ({ contentOnline: false, error: error.message }));
     return { paired: true, fixed: s.fixed === true, tabId: s.tabId, hostOnline: true, enabled: host.enabled === true, ...page };
   } catch (error) {
     return { paired: true, fixed: s.fixed === true || fixedExtension(), tabId: s.tabId, hostOnline: false, error: error.message };
@@ -181,28 +215,34 @@ async function pollOnce() {
   const epoch = lifecycleEpoch;
   let s;
   try {
-    s = await automaticState();
+    s = await automaticState(true);
     assertCurrent(epoch);
     if (!s) return;
     const tab = await messageWithin(() => chrome.tabs.get(s.tabId), PAGE_IPC_TIMEOUT_MS, 'tabs.get');
     assertCurrent(epoch);
     if (!tab.url || !/^https:\/\/gemini\.google\.com\//.test(tab.url)) throw new Error('Paired tab navigated away from Gemini.');
-    const host = await post('state', s.token, {});
+    const host = await post('state', s.token, {}, 5000);
     assertCurrent(epoch);
     if (host?.enabled !== true) return;
     // The explicitly paired tab may be in the background while the user works in DSH.
     // Do not gate delivery on document.visibilityState: MV3 alarms also poll hidden tabs.
     // If its content script is missing, /next + RUN_JOB reports that error to DSH instead
     // of silently leaving the question queued until the Host timeout.
-    if (stopRequested || (await chrome.storage[AREA].get(PAUSED))[PAUSED]) return;
+    if (stopRequested || (await locallyPaused())) return;
     assertCurrent(epoch);
     const data = await post('next', s.token, { wait: true });
     assertCurrent(epoch);
-    if (stopRequested || (await chrome.storage[AREA].get(PAUSED))[PAUSED]) return;
+    if (stopRequested || (await locallyPaused())) return;
     assertCurrent(epoch);
     if (data?.job) {
       if (typeof data.job.id !== 'string' || !data.job.id || typeof data.job.prompt !== 'string' || !data.job.prompt.trim()) throw new Error('Malformed task from host.');
       try {
+        // A saved tab can outlive an extension reload. Repair its missing receiver before
+        // the first RUN_JOB, never retry RUN_JOB after an uncertain send.
+        if (chrome.scripting?.executeScript) await pageAdapter(s.tabId);
+        assertCurrent(epoch);
+        if (stopRequested || (await locallyPaused())) throw new Error('Automatic connection stopped before task delivery.');
+        assertCurrent(epoch);
         const result = await messageWithin(() => chrome.tabs.sendMessage(s.tabId, { type: 'RUN_JOB', job: data.job }), RUN_JOB_TIMEOUT_MS, 'RUN_JOB');
         if (result?.error) throw new Error(result.error);
       } catch (error) {
@@ -234,6 +274,7 @@ async function startPolling() {
 }
 /** A fresh worker has no alarm; a saved pairing should bring the loop back without any click. */
 single(async () => {
+  if (fixedExtension()) await mutateStorage(() => chrome.storage[AREA].remove(PAUSED));
   const saved = await state();
   if (saved) await remember(saved);
   if (saved || fixedExtension()) await startPolling();
@@ -245,11 +286,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (msg?.type === 'POLL') { await pollOnce(); return { ok: true }; }
     if (msg?.type === 'CHECK_JOB') {
       const epoch = lifecycleEpoch;
-      if (stopRequested || (await chrome.storage[AREA].get(PAUSED))[PAUSED]) return { active: false };
+      if (stopRequested || (await locallyPaused())) return { active: false };
       const s = await state();
       if (!s || sender.tab?.id !== s.tabId) return { active: false };
       const active = await isActive(s, msg.id);
-      const paused = (await chrome.storage[AREA].get(PAUSED))[PAUSED];
+      const paused = (await locallyPaused());
       return { active: active && epoch === lifecycleEpoch && !stopRequested && !paused };
     }
     if (msg?.type === 'RECONNECT' && !sender.tab) {
@@ -257,8 +298,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       await checkTab(msg.tabId);
       if (fixedExtension()) {
         const page = await checkTab(msg.tabId);
-        const binding = await post('bind', undefined);
-        const host = await post('state', binding.token);
+        const binding = await post('bind', undefined, {}, 5000);
+        const host = await post('state', binding.token, {}, 5000);
         const previous = await state();
         if (host.busy && host.delivered !== false && previous?.tabId !== msg.tabId) throw new Error('A Gemini task is running; do not change its tab.');
         if (page.busy || (previous?.tabId !== msg.tabId && page.composerEmpty !== true)) throw new Error('Choose an idle Gemini tab with an empty composer.');
@@ -288,6 +329,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       await startPolling(); return { ok: true };
     }
     if (msg?.type === 'DISCONNECT' && !sender.tab) {
+      if (fixedExtension()) throw new Error('本机自动连接由 DSH 统一控制；暂停请使用 DSH 的“关闭桥接”，开启后会自动恢复，无需连接按钮。');
       ++lifecycleEpoch;
       stopRequested = true;
       let s;
@@ -308,12 +350,12 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (msg?.type === 'STATE') return await status(msg.tabId);
     if (msg?.type === 'CONTENT_JOB') {
       const epoch = lifecycleEpoch;
-      if (stopRequested || (await chrome.storage[AREA].get(PAUSED))[PAUSED]) throw new Error('Automatic connection is stopped; result discarded.');
+      if (stopRequested || (await locallyPaused())) throw new Error('Automatic connection is stopped; result discarded.');
       const s = await state();
       if (!s || sender.tab?.id !== s.tabId) throw new Error('This tab is not paired.');
       if (!(await isActive(s, msg.payload?.id))) throw new Error('Task is no longer active; result discarded.');
       assertCurrent(epoch);
-      if (stopRequested || (await chrome.storage[AREA].get(PAUSED))[PAUSED]) throw new Error('Automatic connection is stopped; result discarded.');
+      if (stopRequested || (await locallyPaused())) throw new Error('Automatic connection is stopped; result discarded.');
       assertCurrent(epoch);
       return await post('result', s.token, msg.payload, 5000);
     }
@@ -322,10 +364,14 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   return true;
 });
 chrome.runtime.onStartup.addListener(() => { void startPolling(); });
-// After an unpacked reload the extension id stays the same, so a saved pairing resumes by itself;
-// only uninstalling and re-adding (or reloading) with changed sources gives a new origin.
+// Installation, reload and newly-ready Gemini pages all wake the automatic receiver.
+// No popup or foreground activation is required.
 chrome.runtime.onInstalled.addListener(details => {
   if (details.reason === 'update' || details.reason === 'install') void startPolling();
+});
+chrome.tabs.onCreated?.addListener(tab => { if (fixedExtension() && isGemini(tab)) void startPolling(); });
+chrome.tabs.onUpdated?.addListener((id, change, tab) => {
+  if (fixedExtension() && isGemini(tab) && (change.status === 'complete' || typeof change.url === 'string')) void startPolling();
 });
 chrome.tabs.onRemoved.addListener(async id => {
   const epoch = lifecycleEpoch;

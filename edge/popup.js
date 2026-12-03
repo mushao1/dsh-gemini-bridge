@@ -7,16 +7,23 @@ async function activeTab() { const [tab] = await chrome.tabs.query({ active: tru
 // Never turn a transient connection failure into a request for a new pairing code.
 const FIXED_ORIGIN = 'chrome-extension://laeifjceckiaddmbicgacfgfdjbkeoob';
 let fixedMode = chrome.runtime.getURL?.('').replace(/\/$/, '') === FIXED_ORIGIN;
-$('manual').hidden = fixedMode;
+const updateMode = () => {
+  $('manual').hidden = fixedMode;
+  $('reconnect').hidden = fixedMode;
+  $('disconnect').hidden = fixedMode;
+};
+updateMode();
 const showManual = () => { $('manual').open = !fixedMode; };
 function describe(s) {
   fixedMode = fixedMode || s.fixed === true;
+  updateMode();
   const parts = fixedMode
-    ? [`本机固定绑定：${s.paired ? '已保存' : '等待自动连接'}`, `DSH：${s.hostOnline ? '在线' : '暂时离线，恢复后自动重连（无需配对码）'}`]
+    ? [`本机固定绑定：${s.paired ? '已保存' : '等待自动连接'}`, `DSH：${s.hostOnline === true ? '在线' : s.hostOnline === false ? '暂时离线，恢复后自动重连（无需配对码）' : '正在自动连接'}`]
     : [`Pairing: ${s.paired ? 'paired' : 'not paired'}`, `Host: ${s.hostOnline ? 'online' : (s.paired ? 'offline' : 'unknown')}`];
   if (s.paired && s.hostOnline) {
     parts.push(`Tasks: ${s.enabled ? 'enabled' : 'paused'}`);
-    parts.push(`Page: ${s.contentOnline ? 'ready (background OK)' : 'unavailable — refresh Gemini / reconnect'}`);
+    const composer = s.pageBusy ? '正在生成' : s.composerAvailable === false ? '未找到输入框，请登录或等待页面加载' : s.composerEmpty ? '输入框为空' : s.composerAvailable === true ? '输入框有草稿' : '输入框状态待确认';
+    parts.push(s.contentOnline ? `页面适配器：已连接${s.adapterVersion ? ' v' + s.adapterVersion : ''}；${composer}（后台可用）` : '页面适配器：未连接，请检查扩展对 Gemini 网站的访问权限');
   }
   if (s.error) parts.push(s.error);
   return parts.join(' · ');
@@ -53,7 +60,7 @@ $('pair').addEventListener('click', async event => {
 $('disconnect').addEventListener('click', async () => {
   try {
     const result = await request({ type: 'DISCONNECT' });
-    show(fixedMode ? result.hostRevoked ? 'Local binding revoked. Run /gemini-on in DSH, then click Connect this computer. No pairing code needed.' : 'Automatic connection stopped locally. Host revocation was not confirmed; run /gemini-unpair in DSH to revoke it there.' : 'Disconnected. Generate a new pairing code in DSH, then use “Pair with code” below.');
+    show(fixedMode ? '本机自动连接由 DSH 统一控制；在 DSH 开启后自动恢复，无需点击连接。' : 'Disconnected. Generate a new pairing code in DSH, then use “Pair with code” below.');
     $('manual').open = !fixedMode;
   }
   catch (e) { show(e.message); }
@@ -66,9 +73,9 @@ chrome.runtime.onMessage.addListener(msg => { if (msg?.type === 'PAIR_ERROR') sh
     const tab = await activeTab();
     const s = await request({ type: 'STATE', tabId: tab?.id });
     fixedMode = fixedMode || s.fixed === true;
-    if (fixedMode) $('manual').hidden = true;
+    updateMode();
     if (fixedMode && !s.paired) {
-      show(s.error || 'Open Gemini; this computer connects automatically. No pairing code needed.');
+      show(describe(s));
       $('manual').open = false;
       return;
     }

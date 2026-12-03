@@ -1,14 +1,33 @@
 # DSH Gemini bridge
 
-Single-user local binding for DSH and an unpacked Microsoft Edge extension. Version 0.1.10 makes the DSH enable button verify a real random-marker round trip after saving authority, with a 60-second check deadline and visible success/failure from the actual command outcome. Switch state, connection checks and actual consultation are distinct. Empty/page-label-only replies never count as successful consultation. The 0.1.9 bounded restore, browser IPC, cancellation and API-safety protections remain supported.
+Single-user local binding for DSH and an unpacked Microsoft Edge extension. Version 0.1.11 shares full relevant task context, removes fixed prompt and answer character caps, preserves complete replies, and lets Gemini choose response depth and length to match the task. Version 0.1.10 makes the DSH enable button verify a real random-marker round trip after saving authority, with a 60-second check deadline and visible success/failure from the actual command outcome. Switch state, connection checks and actual consultation are distinct. Empty/page-label-only replies never count as successful consultation. The 0.1.9 bounded restore, browser IPC, cancellation and API-safety protections remain supported.
+
+## 单机安装后自动使用（0.1.13）
+
+固定单机模式不再显示“连接本机”或独立的 Disconnect 按钮。安装/重载、浏览器启动、Gemini 标签页打开或加载完成时，扩展自动绑定本机并恢复接收；无须打开扩展弹窗、输入配对码或点击连接。首次绑定沿用自动开启咨询，之后咨询开关统一由 DSH 控制。
+
+旧版浏览器端的独立暂停标记会自动迁移清除，避免 DSH 已经开启却仍要点一次连接。此迁移不会开启 DSH 已关闭的咨询，也不会恢复 DSH 已撤销的授权；在 DSH 重新开启后，浏览器会自行恢复接收。保留原页优先；旧页已导航离开 Gemini 时，可自动选择另一个空输入框、非生成中的 Gemini 页，已投递任务不会转移或重发。
+
+**本次生效：**在 Edge 扩展管理页重新加载一次，确认版本 **0.1.13**。这只是加载更新代码；之后日常使用无需点击连接。保持 DSH 与已登录的 Gemini 页面打开即可。新安装直接自动使用；曾在 DSH 主动关闭或撤销时，用 DSH 开关恢复。无需为本次扩展变更再次重启 DSH。
+
+## 更新后无人领取检测任务（0.1.12）
+
+修复一条可导致“45 秒内没有 Edge 扩展领取问题”的连接路径：更新/重载扩展后，已经打开的 Gemini 页面可能没有可用的页面适配器；没有有效保存标签页时，旧版只跳过这些页面，不会恢复接收器。
+
+- 自动连接现在会在精确的 Gemini HTTPS 标签页补载本地适配器，补载后再次 PING 确认。保留原绑定页优先、替代页空草稿/未生成、关闭/撤销优先等行为。
+- 新增 scripting 与 Gemini 网站访问权限，仅用于补载适配器；不打开页面、不导航、不切前台、不清空用户草稿。适配器可重复安装但只注册一组接收器和定时器。
+- 已领取任务只在首次 RUN_JOB 前恢复接收器，RUN_JOB 失败或超时后不重新发送。补载和本地绑定/状态请求均有 5 秒等待保护，避免恢复阶段拖过检测期限。
+- 扩展弹窗显示适配器版本、生成/草稿状态及补载失败原因；网站访问被禁止时显示对应错误，不把“适配器未连接”一律当作 DSH 离线。
+
+**本次生效：**在 Edge 的扩展管理页重载“DSH Gemini 本机直连”，确认版本为 **0.1.12** 且允许访问 gemini.google.com。保留一个已登录、输入框为空的 Gemini 标签页，新版会尝试直接接管，无须再次配对。然后重新点击 DSH 的“开启自动咨询”进行一次新的检测；旧失败记录不会自行变成成功。本次修复位于 Edge 扩展，不需要为此再重启已经加载 0.1.11 Host 的 DSH。离线回归不能代替真实已登录页面的收发验证。
 
 ## 中文快速开始：本机固定绑定
 
 1. 在 DSH 安装/启用此项目的插件。在 Edge 打开 `edge://extensions`，开启「开发人员模式」，「加载解压缩的扩展」选择本项目的 `edge` 文件夹。
 2. 更新过旧扩展时重载扩展，再刷新 Gemini 标签页。如果 Edge 未采用新的固定 ID，移除旧扩展，再重新加载同一文件夹；此升级步骤只做一次，不需要输配对码。
 3. 打开并登录 `https://gemini.google.com/`，清空准备使用的输入框。扩展会自动连接本机 DSH。按用户明确要求，此单机版本首次连接自动开启咨询；**曾经关闭或撤销的状态优先，不会偷偷重开**。
-4. 以后重启 DSH、Edge 或重新打开 Gemini，无需配对码或点击重连。保留的 Gemini 标签页仍优先使用；原标签页关闭后，在没有已投递请求时选择一个空输入框、非生成中的 Gemini 标签页。不会打开浏览器或切换前台标签页。原标签页导航到其他网站时暂停，不自动转向另一个标签页。
-5. 在 DSH 发 `/gemini 只回复 GEMINI_BRIDGE_OK` 测试，或使用「提问」。问题会发送给 Google，只填写必要的非敏感信息。
+4. 以后重启 DSH、Edge 或重新打开 Gemini，无需配对码或点击重连。保留的 Gemini 标签页仍优先使用；原标签页关闭后，在没有已投递请求时选择一个空输入框、非生成中的 Gemini 标签页。不会打开浏览器或切换前台标签页。原标签页导航离开 Gemini 后，没有已投递任务时自动接入另一个空闲 Gemini 页面。
+5. 在 DSH 发 `/gemini 只回复 GEMINI_BRIDGE_OK` 测试，或使用「提问」。问题与所提供的材料会发送给 Google Gemini。
 
 ### 开关与撤销
 
@@ -16,7 +35,7 @@ Single-user local binding for DSH and an unpacked Microsoft Edge extension. Vers
 - 「开启自动咨询」：执行 `/gemini-on-check`，保存开关后立即发送随机标记检测真实收发，等待结果；失败不会自动重发。`/gemini-on` 保留为只开启并保存开关的兼容命令，不发送检测。撤销后的重新授权也可用它。无需配对码。
 - `/gemini-off` /「关闭桥接」：立即停止等待，重启后仍关闭。自动连接不会越过此开关。已经发到 Google 的内容无法撤回。
 - `/gemini-unpair`：撤销固定绑定并保存撤销标记。扩展重试或重启不会复活授权；恢复需 `/gemini-on`。
-- 扩展 **Disconnect**：停止并记住本地自动恢复，同时请求 Host 撤销。若 Host 离线，弹窗会说明远端撤销未确认；在 DSH 使用 `/gemini-unpair` 可确认撤销。恢复先运行 `/gemini-on`，再在扩展点 **Connect this computer**。
+- 固定单机扩展只显示自动连接状态，不再提供独立连接/断开开关。暂停、开启或撤销统一在 DSH 操作；开启后自动恢复接收。旧版无固定 ID 的扩展仍保留手动配对入口。
 - `/gemini-pair` 只为不带固定 ID 的旧扩展保留。新版扩展不走手动码流程，正常使用不要运行它。
 
 ## 点击开启后的真实检测（0.1.10）
@@ -48,23 +67,33 @@ Single-user local binding for DSH and an unpacked Microsoft Edge extension. Vers
 - Microsoft Edge desktop; the user signs in to Gemini manually.
 - Loopback port `127.0.0.1:43180` available.
 
-Install this directory through DSH **Plugins → Add plugin**. Load `edge/` as an unpacked extension in Edge, refresh Gemini, and leave it open. The pinned extension automatically connects without a code. The requested single-user mode starts enabled on its first binding; a saved pause or revocation takes priority. On/off preferences survive DSH restart. The extension's **Connect this computer** button is a manual recovery control, not a normal startup requirement.
+Install this directory through DSH **Plugins → Add plugin**. Load `edge/` as an unpacked extension in Edge, refresh Gemini, and leave it open. The pinned extension automatically connects without a code. The requested single-user mode starts enabled on its first binding; a saved pause or revocation takes priority. On/off preferences survive DSH restart. The fixed extension has no connect/disconnect buttons: DSH owns the consultation switch, and the receiver resumes automatically when enabled.
 
-## 主模型主动协作（0.1.8）
+## 充分上下文协作（0.1.11）
 
-不再只是“自己不懂时可以问”：重要文案、文章/邮件/报告/PPT内容、创意策划、复杂知识解释、跨领域研究、方案比较/架构设计，默认在初稿或定方案前调用一次 `consult_gemini`，即使主模型自己会做也应利用第二视角。写作取更好的措辞和结构，研究补概念/反例/检索线索，方案找遗漏约束和取舍。交付前自检是否实际咨询、整合；简单确定性任务、用户禁止外发、不能安全摘要、已有同子任务结果或本轮失败则跳过。
+把 Gemini 当作充分知情的协作者：按任务需要提供完整相关的用户问题、背景、原文、代码、文件内容、报错、尝试结果和会话上下文，不强制压成脱敏摘要或最小草稿。插件只发送主模型显式提供的内容，不自动读取文件或抓取会话；现有用户分享范围和上级隐私规则仍生效。
 
-三层提示：更明确的工具描述；靠后的模型无关 system-prompt 规则；有普通用户输入的首个任务步骤额外附一条简短、本地、可回放的协作提醒。提醒不会抓取会话、分类后直接外发或自行创建 Gemini 请求，不在每个工具步骤重复。模型仍负责判断例外、整理脱敏摘要、调用和交付；不是强制每次 API `tool_choice`，不能保证所有模型必然遵守。不同 DSH 主模型共享该策略，其他应用不受影响。
+取消 Host、提问框和 Edge 内容脚本的 20,000 字符提问限制，以及 Host/Edge 的 50,000 字符回复截断；长回复完整回传。取消“简洁增量、最多三个备选”的统一要求，回答篇幅、深度、格式和数量按任务需要决定；新信息可用于后续追问。Google 网页自身的输入、输出与模型上下文限制仍由其服务决定。
+
+本地结果 HTTP 请求保留 **16 MiB** 资源保护（含 JSON 编码；原为 512 KiB），超出时明确报错而不是截断。现有开关、绑定、草稿保护、取消、超时和防重复发送机制继续生效。
+
+**更新生效：**已有链接安装也需要完全退出并重新打开 DSH，刷新原 DSH 页面；在 Edge 扩展管理页重载本项目扩展，再刷新 Gemini 标签页。版本号变更本身不证明运行中的模块已更新。无需重新配对。
+
+## 主模型主动协作
+
+不再只是“自己不懂时可以问”：重要文案、文章/邮件/报告/PPT内容、创意策划、复杂知识解释、跨领域研究、方案比较/架构设计，默认在初稿或定方案前调用一次 `consult_gemini`，即使主模型自己会做也应利用第二视角。写作取更好的措辞和结构，研究补概念/反例/检索线索，方案找遗漏约束和取舍。交付前自检是否实际咨询、整合；简单确定性任务、用户禁止外发、所需材料不允许外发、已有同子任务结果或本轮失败则跳过。
+
+三层提示：更明确的工具描述；靠后的模型无关 system-prompt 规则；有普通用户输入的首个任务步骤额外附一条简短、本地、可回放的协作提醒。提醒不会抓取会话、分类后直接外发或自行创建 Gemini 请求，不在每个工具步骤重复。模型仍负责判断例外、提供充分相关的上下文、调用和交付；不是强制每次 API `tool_choice`，不能保证所有模型必然遵守。不同 DSH 主模型共享该策略，其他应用不受影响。
 
 只有近期**认证的 `/next` 接收轮询**才提示自动协作可用；保存绑定或打开开关不等于网页在线，也不保证 Gemini 能生成。无扩展接收时提示独立完成；手动测试仍可入队等待45秒。45秒没有领取的问题明确失败且未发送到 Gemini；已领取仍保留6分钟生成期限并说明可能已发送，不自动重发。`/gemini-status` 分别显示授权、忙碌和近期接收状态。
 
-仅外发必要、脱敏的非敏感摘录，不自动抓取完整文件/会话。隐私判断由主模型负责，插件不是任意秘密的自动检测器。脱敏不能只是删姓名：若摘要仍暴露未公开意图、专有方案逻辑或可交叉识别的组合特征，就应改成可公开的抽象问题，做不到则不外发。Gemini 的文案和创意是候选，重要数据/日期/引用要独立核查，无法确认明确标注。父子代理共享结果，每个子任务默认一次；失败不重试。桌面成功状态通知不包含问题/答案摘录。`/gemini-off` 保留历史工具声明，并阻止发送及主动提醒。
+按任务需要发送完整相关材料，不强制只发摘要；主模型遵守用户的分享范围和上级隐私规则，插件不自动抓取文件/会话，也不自动扫描秘密。Gemini 的文案和创意是候选，重要数据/日期/引用要独立核查，无法确认明确标注。父子代理共享结果，避免重复提问；需要时可携带新信息继续讨论，失败不自动重发。桌面成功状态通知不包含问题/答案摘录。`/gemini-off` 保留历史工具声明，并阻止发送及主动提醒。
 
 ## Proactive tools
 
 | Tool | Use |
 |---|---|
-| `consult_gemini` | Writing, creative ideas, research, comparison and critique. Accepts question, topic, goal, audience, constraints and minimal materials. |
+| `consult_gemini` | Writing, creative ideas, research, comparison and critique. Accepts question, topic, goal, audience, constraints and full relevant materials. |
 | `verify_with_gemini` | Check one claim with optional context. |
 | `ask_gemini` | A focused self-contained question. |
 

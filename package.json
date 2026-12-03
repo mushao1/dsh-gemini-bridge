@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-gemini-bridge",
-  "version": "0.1.10",
+  "version": "0.1.13",
   "private": true,
   "type": "module",
-  "description": "Proactive Gemini collaboration with verified enable-time round trips, distinct check and consultation outcomes, remembered controls and bounded API recovery.",
+  "description": "Gemini collaboration with full relevant task context, unrestricted answer depth, complete replies and verified local bridge controls.",
   "exports": { ".": "./index.js", "./client": "./client.js", "./api-safety": "./api-safety.js", "./api-safety/locale/*.json": "./locale/api-safety/*.json", "./api-safety/icon": "./icon.svg", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },
   "files": ["index.js", "api-safety.js", "fixed-binding.js", "collaboration.js", "bridge-state.js", "bounded-wait.js", "connection-check.js", "client.js", "cordis.patch.yml", "locale", "icon.svg", "edge"],
   "dsh": {

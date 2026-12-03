@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
   "name": "DSH Gemini 本机直连",
-  "version": "0.1.9",
+  "version": "0.1.13",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtICSgfBfXupwL5CzMFO1zbuNWBx1xZ9mUThuE5DmbOkqjyb5neUEvU6LauxbUcgg04bvYojKDvbaZyuiVfbhZzxpZaq2pUhM64bv+H5lOAmI2qj6VOJirVWPQbFyHSBez2irTO+RkeUaHOKqAxOGdXY9iiyz1GEH/B1eqGrTonwtinqMHoVIRVv3VX8K7bWjHUtwuFWGWTuK59QElOYveI/twUYlBTmKhaVMx9w0jbR5PxACPTjOQyk+aC/R5qQGIipsatPXNo8ZxK+XQQZ9hRNqrcRb2uRYLEqG9d3Ja6AzohhOw7v7ZMt2PW3CTGOMm0Z8IJ+GF/ozieXOHJmxPwIDAQAB",
   "description": "单机固定绑定，无需配对码；复用已打开的 Gemini 标签页，重启后自动恢复连接。",
-  "permissions": ["activeTab", "storage", "tabs", "alarms"],
-  "host_permissions": ["http://127.0.0.1:43180/*"],
+  "permissions": ["activeTab", "storage", "tabs", "alarms", "scripting"],
+  "host_permissions": ["http://127.0.0.1:43180/*", "https://gemini.google.com/*"],
   "background": { "service_worker": "service-worker.js", "type": "module" },
   "action": { "default_popup": "popup.html", "default_title": "DSH Gemini 本机直连（无需配对码）" },
   "content_scripts": [{

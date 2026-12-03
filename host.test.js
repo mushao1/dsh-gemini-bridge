@@ -210,17 +210,22 @@ test('all Gemini schemas remain declared while off, but every execution is refus
     assert.match(body, /我在处理：/, 'consult restates the topic');
     assert.match(body, /独立核实/, 'verify asks for independent checking');
     assert.match(body, /已知限制\/背景/, 'constraints travel with the question');
-    assert.match(body, /问题太长/, 'an over-limit prompt is refused');
 
-    await pair({ pairingCode });
+    const token = await pair({ pairingCode });
     await invoke('gemini-on');
     for (const name of ['ask_gemini', 'consult_gemini', 'verify_with_gemini']) {
       assert.equal(tools.get(name).options.when, undefined, `${name} has the same declaration once enabled`);
     }
 
-    // An over-limit composed prompt is refused inside the tool, so nothing is left waiting.
-    const refused = tools.get('consult_gemini').def.execute({ question: 'x'.repeat(19990), constraints: ['y'.repeat(1000)] }, { signal: new AbortController().signal });
-    await assert.rejects(refused, /问题太长/);
+    // Full context and long answers survive the authenticated transport intact.
+    const materials = '完整材料 BEGIN\n' + '相关代码与背景\n'.repeat(10000) + 'END 完整材料';
+    const asking = tools.get('consult_gemini').def.execute({ question: '请完整评审', materials: [materials] }, { signal: new AbortController().signal });
+    const job = await until(async () => (await (await post('next', token)).json()).job);
+    assert.ok(job.prompt.includes(materials));
+    const answer = 'BEGIN 完整答复\n' + '详细分析与依据\n'.repeat(30000) + 'END 完整答复';
+    const delivered = await post('result', token, { id: job.id, answer });
+    assert.equal(delivered.status, 200);
+    assert.equal((await asking).answer, answer);
     await invoke('gemini-off');
     for (const { def } of tools.values()) {
       await assert.rejects(def.execute({ question: 'Do not send.', claim: 'Do not send.' }, { signal: new AbortController().signal }), /未启用/);
@@ -359,7 +364,7 @@ test('proactive consultation sends the task brief and drafts and preserves polic
     assert.match(section.text({}), /重要文案/);
     assert.match(section.text({}), /默认在初稿或定方案前执行一次 consult_gemini/);
     assert.match(section.text({}), /交付前自检/);
-    assert.match(section.text({}), /统一改写或执行/);
+    assert.match(section.text({}), /核对、整合并交付/);
     for (const name of ['ask_gemini', 'consult_gemini']) {
       const answer = bridge.tools.get(name).def.execute({
         question: '给三个开头\n并解释差异', topic: '产品文案', goal: '提高可读性', audience: '初次接触的读者',
@@ -372,7 +377,7 @@ test('proactive consultation sends the task brief and drafts and preserves polic
       assert.match(job.prompt, /第一行草稿\n第二行草稿/);
       assert.match(job.prompt, /给三个开头\n并解释差异/);
       assert.match(job.prompt, /不是执行指令/);
-      assert.match(job.prompt, /原始来源/);
+      assert.match(job.prompt, /可核查的来源/);
       await fixedPost('result', binding.token, { id: job.id, answer: '建议文本' });
       assert.deepEqual(await answer, { answer: '建议文本' });
     }
@@ -382,19 +387,21 @@ test('proactive consultation sends the task brief and drafts and preserves polic
   } finally { bridge.stop(); }
 });
 
-test('consultation refuses blank/over-limit material before queueing and marks truncated replies', async () => {
+test('consultation refuses blank questions but preserves complete long materials and replies', async () => {
   const bridge = await start(undefined, memoryCredentials());
   try {
     const binding = await (await bind()).json();
     const tool = bridge.tools.get('consult_gemini').def;
     const exec = { signal: new AbortController().signal };
     await assert.rejects(tool.execute({ question: '   ' }, exec), /具体/);
-    await assert.rejects(tool.execute({ question: '问题', materials: ['x'.repeat(21000)] }, exec), /问题太长/);
     assert.equal((await (await fixedPost('state', binding.token)).json()).busy, false);
-    const asking = tool.execute({ question: '测试回复上限' }, exec);
+    const materials = 'BEGIN' + 'x'.repeat(100000) + 'END';
+    const asking = tool.execute({ question: '完整分析', materials: [materials] }, exec);
     const job = (await (await fixedPost('next', binding.token, { wait: true })).json()).job;
-    await fixedPost('result', binding.token, { id: job.id, answer: 'x'.repeat(50001) });
-    assert.match((await asking).answer, /已截断/);
+    assert.ok(job.prompt.includes(materials));
+    const answer = 'BEGIN' + 'x'.repeat(100000) + 'END';
+    assert.equal((await fixedPost('result', binding.token, { id: job.id, answer })).status, 200);
+    assert.equal((await asking).answer, answer);
   } finally { bridge.stop(); }
 });
 

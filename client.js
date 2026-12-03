@@ -11,9 +11,8 @@ window.__ModuleLoader__.load({
         ask: 'Ask Gemini', prompt: 'Question to send to Gemini', send: 'Send question',
         cancel: 'Collapse', busy: 'Working…', waiting: 'Waiting for the command to finish; connection and generation waits have deadlines. If a session turn is running, DSH Stop stops that turn.', draftBusy: 'Send or clear the current draft before using Gemini controls.',
         questionRequired: 'Enter a question first.',
-        tooLong: 'Maximum question length is 20,000 characters.',
-        policy: 'Writing, research and complex plans: consult once using a minimal sanitized brief; the main model checks and integrates suggestions.',
-        privacy: 'This question goes to Google Gemini. Do not include secrets or sensitive personal information.',
+        policy: 'Writing, research and complex plans: share the full relevant context with Gemini; answer depth and length follow the task.',
+        privacy: 'The question and materials you provide will be sent to Google Gemini.',
         statusHint: 'Shows the last real connection check and actual consultation; a saved switch alone is not proof.',
         checkDisclosure: 'Enable auto use also sends a random test marker to Google Gemini, not your conversation or files. The connection check waits at most 60s; read the command result for success or failure.',
         checking: 'Enabling and checking…',
@@ -27,9 +26,8 @@ window.__ModuleLoader__.load({
         ask: '提问', prompt: '要发送给 Gemini 的问题', send: '发送问题',
         cancel: '收起', busy: '处理中…', waiting: '正在等待命令完成，连接和生成等待均有时限；若会话回合正在运行，可用 DSH 停止按钮停止该回合。', draftBusy: '请先发送或清空当前草稿，再使用 Gemini 按钮。',
         questionRequired: '请先输入问题。',
-        tooLong: '问题最多 20,000 字符，请先精简。',
-        policy: '写作、研究和复杂方案默认咨询一次，仅发必要的脱敏摘要；主模型检查整合，失败则独立继续。',
-        privacy: '此问题将发送给 Google Gemini，请勿填写秘密或个人敏感信息。',
+        policy: '写作、研究和复杂方案默认咨询 Gemini，充分提供任务所需的相关材料，回答深度与篇幅按任务需要决定。',
+        privacy: '你填写的问题和材料将发送给 Google Gemini。',
         statusHint: '查看最近真实收发检测和实际咨询记录；开关已保存不等于检测成功。',
         checkDisclosure: '点击开启也会向 Google Gemini 发送随机测试标记，不发送会话或文件；连通检测最多60秒，成功／失败以命令结果为准。',
         checking: '开启并验证中…',
@@ -121,13 +119,12 @@ window.__ModuleLoader__.load({
             event.preventDefault();
             const text = question.trim();
             if (!text) { setMessage(t('questionRequired')); return; }
-            if (text.length > 20000) { setMessage(t('tooLong')); return; }
             run(`/gemini ${text}`, () => { setQuestion(''); setAsking(false); });
           },
         },
           React.createElement('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 11 } }, t('privacy')),
           React.createElement('label', { htmlFor: 'dgb-question', style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, t('prompt')),
-          React.createElement('textarea', { id: 'dgb-question', style: { width: '100%', boxSizing: 'border-box', resize: 'vertical', border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 7, padding: 7, background: 'var(--dsw-alias-bg-base)', color: 'var(--dsw-alias-label-primary)', font: 'inherit', fontSize: 13 }, value: question, maxLength: 20000, rows: 2, onChange: event => setQuestion(event.target.value), autoComplete: 'off' }),
+          React.createElement('textarea', { id: 'dgb-question', style: { width: '100%', boxSizing: 'border-box', resize: 'vertical', border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 7, padding: 7, background: 'var(--dsw-alias-bg-base)', color: 'var(--dsw-alias-label-primary)', font: 'inherit', fontSize: 13 }, value: question, rows: 2, onChange: event => setQuestion(event.target.value), autoComplete: 'off' }),
           React.createElement('div', { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 } },
             React.createElement('button', { type: 'submit', style: primaryStyle, disabled: busy || !clear }, busy ? t('busy') : t('send')),
             React.createElement('button', { type: 'button', style: mutedStyle, onClick: () => { setAsking(false); setMessage(''); } }, t('cancel')),

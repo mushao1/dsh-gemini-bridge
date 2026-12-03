@@ -1,3 +1,5 @@
+(() => {
+if (globalThis.__dshGeminiPageAdapter?.runtime === chrome.runtime) return;
 // DOM adapter for Gemini. Deliberately conservative: only send into a visibly empty
 // composer, then accept a newly-created model response after the send action.
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -119,7 +121,7 @@ async function run(job) {
   try {
     if (!/^https:\/\/gemini\.google\.com\//.test(location.href)) throw new Error('Page is not Gemini.');
     const prompt = typeof job?.prompt === 'string' ? job.prompt.trim() : '';
-    if (!prompt || prompt.length > 20000) throw new Error('Prompt is empty or exceeds 20,000 characters.');
+    if (!prompt) throw new Error('Prompt is empty.');
     if (!(await checkJob(job.id, deadline))) throw new Error('Task is no longer active; refusing submission.');
     let box = firstVisible(composerSelectors);
     if (box && composerText(box) && ownDraftText(box) !== undefined) {
@@ -184,7 +186,7 @@ async function run(job) {
       }
       const stop = pageGenerating();
       const boxNow = firstVisible(composerSelectors);
-      if (Date.now() - stableSince >= 1800 && !stop && boxNow && !composerText(boxNow)) return { id: job.id, answer: answer.slice(-50000) };
+      if (Date.now() - stableSince >= 1800 && !stop && boxNow && !composerText(boxNow)) return { id: job.id, answer };
     }
     throw new Error(responseNode ? 'Response did not settle within 5 minutes. Check the Gemini tab; the question will not be resubmitted automatically.' : 'No new model response observed within 5 minutes. Check whether Gemini is still waiting or showing an error; the question will not be resubmitted automatically.');
   } finally { activeRun = false; }
@@ -210,7 +212,7 @@ async function reportResult(payload) {
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg?.type === 'PING') {
     const box = firstVisible(composerSelectors);
-    reply({ ready: true, version: '0.1.9', busy: activeRun || pageGenerating(), composerEmpty: !!box && !composerText(box) });
+    reply({ ready: true, version: '0.1.13', busy: activeRun || pageGenerating(), composerAvailable: !!box, composerEmpty: !!box && !composerText(box) });
     return;
   }
   if (msg?.type === 'ARE_YOU_VISIBLE') { reply({ visible: document.visibilityState === 'visible' }); return; }
@@ -221,3 +223,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     .then(reportResult).then(reply).catch(error => reply({ error: `Could not report task result: ${error.message}` }));
   return true;
 });
+
+globalThis.__dshGeminiPageAdapter = { runtime: chrome.runtime, version: '0.1.13' };
+})();
