@@ -1,5 +1,18 @@
 # DSH Gemini bridge
 
+Single-user local binding for DSH and a shared unpacked Google Chrome / Microsoft Edge extension. Version 0.1.18 adds safe handling for minimized browser windows, while the bridge retains full relevant task context, complete replies, connection checks, cancellation and API-safety protections.
+
+## 最小化 Edge 窗口仍能完成回答（0.1.18）
+
+修复 Edge **整个窗口最小化**时 Gemini 渲染器被 Chromium 暂停/严重降频，导致回答只有在还原窗口后才出现在页面、DSH 等待超时的问题。
+
+- 已领取 Gemini 任务前，扩展检查配对标签页所在窗口；如果窗口是最小化状态，只将它恢复为普通状态且 `focused: false`，不抢占 DSH 前台。
+- Gemini 完成回答后，如果用户期间没有手动聚焦该窗口，扩展再把窗口恢复为最小化；如果用户手动点过 Edge，则不会替用户再次最小化。
+- 新增仅用于窗口状态管理的 `windows` 权限；不会打开新窗口、切换标签页、导航页面或读取 Cookie。
+- 这解决的是“窗口最小化导致网页不运行/不渲染”的问题；普通后台标签页仍按原逻辑运行。
+
+**更新生效：**在 `edge://extensions` 重载本项目扩展，确认版本 **0.1.18**，然后刷新 Gemini 标签页。DSH 插件目录已链接到本项目；如 DSH 需要重新激活或重启，按其提示执行。建议保持 DSH 在前台，再测试将 Edge 最小化后发起一次新咨询。
+
 Single-user local binding for DSH and a shared unpacked Google Chrome / Microsoft Edge extension. Version 0.1.11 shares full relevant task context, removes fixed prompt and answer character caps, preserves complete replies, and lets Gemini choose response depth and length to match the task. Version 0.1.10 makes the DSH enable button verify a real random-marker round trip after saving authority, with a 60-second check deadline and visible success/failure from the actual command outcome. Switch state, connection checks and actual consultation are distinct. Empty/page-label-only replies never count as successful consultation. The 0.1.9 bounded restore, browser IPC, cancellation and API-safety protections remain supported.
 
 ## 检测失败后在原会话恢复（0.1.17）

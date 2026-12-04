@@ -15,7 +15,7 @@ const TOKEN = 'a'.repeat(64);
 const listener = () => ({ addListener() {} });
 
 const FIXED_ORIGIN = 'chrome-extension://laeifjceckiaddmbicgacfgfdjbkeoob';
-async function worker({ receive = async () => ({ ready: true }), host = () => ({ enabled: false, busy: false }), fixed = false, initial = {}, tabs = [], executeScript, getTab = async id => ({ id, url: 'https://gemini.google.com/app', active: false }), beforeFetch } = {}) {
+async function worker({ receive = async () => ({ ready: true }), host = () => ({ enabled: false, busy: false }), fixed = false, initial = {}, tabs = [], executeScript, getTab = async id => ({ id, url: 'https://gemini.google.com/app', active: false }), getWindow = async id => ({ id, state: 'normal', focused: false }), updateWindow = async () => ({}), beforeFetch } = {}) {
   const store = { ...initial };
   const calls = [];
   const alarmCalls = [];
@@ -26,6 +26,7 @@ async function worker({ receive = async () => ({ ready: true }), host = () => ({
   const event = name => ({ addListener(fn) { events[name] = fn; } });
   const chrome = {
     ...(executeScript ? { scripting: { executeScript } } : {}),
+    windows: { get: getWindow, update: updateWindow },
     storage: { local: {
       async get(key) { return { [key]: store[key] }; },
       async set(values) { Object.assign(store, values); },
@@ -88,7 +89,7 @@ test('shared extension declares the Chrome 120 MV3 contract without widening sit
   assert.equal(manifest.minimum_chrome_version, '120');
   assert.equal(manifest.version, bundle.version);
   assert.ok(bundle.files.includes('edge'), 'the same extension is distributed with the DSH bundle');
-  assert.deepEqual(manifest.permissions, ['activeTab', 'storage', 'tabs', 'alarms', 'scripting']);
+  assert.deepEqual(manifest.permissions, ['activeTab', 'storage', 'tabs', 'alarms', 'scripting', 'windows']);
   assert.deepEqual(manifest.host_permissions, ['http://127.0.0.1:43180/*', 'https://gemini.google.com/*']);
   assert.deepEqual(manifest.background, { service_worker: 'service-worker.js', type: 'module' });
   assert.deepEqual(manifest.content_scripts, [{ matches: ['https://gemini.google.com/*'], js: ['content.js'], run_at: 'document_idle' }]);
@@ -108,6 +109,28 @@ test('a background paired tab receives the task without a visibility gate', asyn
   assert.deepEqual(messages, ['RUN_JOB']);
 });
 
+test('a minimized Edge window is restored without focus for the job and minimized again afterward', async () => {
+  let state = 'minimized';
+  const windowCalls = [];
+  const w = await worker({
+    host: () => ({ enabled: true }),
+    getTab: async id => ({ id, url: 'https://gemini.google.com/app', windowId: 42 }),
+    getWindow: async id => ({ id, state, focused: false }),
+    updateWindow: async (id, update) => {
+      windowCalls.push({ id, update });
+      state = update.state;
+      return { id, state, focused: false };
+    },
+    receive: async (_id, message) => message.type === 'RUN_JOB' ? { ok: true } : { ready: true, composerEmpty: true },
+  });
+  w.store[KEY] = { token: TOKEN, tabId: 7 };
+  await w.message({ type: 'POLL' });
+  assert.deepEqual(JSON.parse(JSON.stringify(windowCalls)), [
+    { id: 42, update: { state: 'normal', focused: false } },
+    { id: 42, update: { state: 'minimized', focused: false } },
+  ]);
+});
+
 test('a resolved busy rejection is reported instead of leaving a delivered job stuck', async () => {
   const w = await worker({ host: () => ({ enabled: true }), receive: async () => ({ error: 'Another Gemini task is already running.' }) });
   w.store[KEY] = { token: TOKEN, tabId: 7 };
@@ -116,7 +139,6 @@ test('a resolved busy rejection is reported instead of leaving a delivered job s
   assert.equal(result.body.id, 'job-1');
   assert.match(result.body.error, /already running/);
 });
-
 test('a missing content receiver is reported to DSH', async () => {
   const w = await worker({ host: () => ({ enabled: true }), receive: async () => { throw new Error('Receiving end does not exist.'); } });
   w.store[KEY] = { token: TOKEN, tabId: 7 };
@@ -320,7 +342,7 @@ test('hidden content pages poll and answer readiness without requiring visibilit
   await Promise.resolve();
   assert.ok(sent.includes('POLL'));
   assert.equal(c.ping().ready, true);
-  assert.equal(c.ping().version, '0.1.17');
+  assert.equal(c.ping().version, '0.1.18');
   assert.equal(c.ping().composerAvailable, false);
   assert.equal(c.ping().composerEmpty, false, 'page readiness alone cannot authorize selecting a new tab');
 });
@@ -531,7 +553,7 @@ test('production adapter injection is idempotent and installs only one timer and
   assert.equal(receivers, 1);
   assert.equal(intervals, 1);
   assert.equal(visibilityListeners, 1);
-  assert.equal(context.__dshGeminiPageAdapter.version, '0.1.17');
+  assert.equal(context.__dshGeminiPageAdapter.version, '0.1.18');
 });
 
 test('popup distinguishes a missing composer from a user draft', async () => {

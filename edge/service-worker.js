@@ -62,6 +62,48 @@ const PAGE_IPC_TIMEOUT_MS = 5000;
 // run() has a 300-second deadline, followed by at most 3 * 12-second result uploads
 // and 1.5 seconds of retry backoff. Leave 7.5 seconds of acknowledgement headroom.
 const RUN_JOB_TIMEOUT_MS = 345000;
+
+// Chromium may suspend or heavily throttle a renderer whose entire browser window is
+// minimized. Restore only the paired Gemini window for the task, without focusing it,
+// so DSH remains in front. The lease is restored only when the user did not manually
+// focus or otherwise change that window while the task was running.
+async function wakeMinimizedGeminiWindow(tab) {
+  if (!Number.isInteger(tab?.windowId) || !chrome.windows?.get || !chrome.windows?.update) return null;
+  const window = await messageWithin(() => chrome.windows.get(tab.windowId), PAGE_IPC_TIMEOUT_MS, 'windows.get');
+  if (window?.state !== 'minimized') return null;
+  const lease = { windowId: tab.windowId, userFocused: false, focusListener: undefined };
+  const focusChanged = focusedWindowId => {
+    if (focusedWindowId === lease.windowId) lease.userFocused = true;
+  };
+  if (chrome.windows.onFocusChanged?.addListener) {
+    lease.focusListener = focusChanged;
+    chrome.windows.onFocusChanged.addListener(focusChanged);
+  }
+  try {
+    await messageWithin(() => chrome.windows.update(tab.windowId, { state: 'normal', focused: false }), PAGE_IPC_TIMEOUT_MS, 'windows.update');
+  } catch (error) {
+    if (lease.focusListener && chrome.windows.onFocusChanged?.removeListener) chrome.windows.onFocusChanged.removeListener(lease.focusListener);
+    throw new Error(`Gemini 窗口处于最小化状态，无法在不抢占前台的情况下恢复网页渲染：${error.message}`);
+  }
+  return lease;
+}
+
+async function restoreMinimizedGeminiWindow(lease) {
+  if (!lease || !chrome.windows?.get || !chrome.windows?.update) return;
+  try {
+    const window = await messageWithin(() => chrome.windows.get(lease.windowId), PAGE_IPC_TIMEOUT_MS, 'windows.get');
+    // A focused window, or one the user focused during the task, is no longer ours
+    // to minimize. This preserves an intentional manual restore.
+    if (!lease.userFocused && window?.state === 'normal' && window.focused !== true) {
+      await messageWithin(() => chrome.windows.update(lease.windowId, { state: 'minimized', focused: false }), PAGE_IPC_TIMEOUT_MS, 'windows.update');
+    }
+  } catch {
+    // The task result is already decided. A closed window or a late browser API failure
+    // must not replace it with a cleanup error.
+  } finally {
+    if (lease.focusListener && chrome.windows.onFocusChanged?.removeListener) chrome.windows.onFocusChanged.removeListener(lease.focusListener);
+  }
+}
 async function messageWithin(send, timeoutMs, label) {
   let timer;
   try {
@@ -255,14 +297,24 @@ async function pollOnce() {
     if (data?.job) {
       if (typeof data.job.id !== 'string' || !data.job.id || typeof data.job.prompt !== 'string' || !data.job.prompt.trim()) throw new Error('Malformed task from host.');
       try {
-        // A saved tab can outlive an extension reload. Repair its missing receiver before
-        // the first RUN_JOB, never retry RUN_JOB after an uncertain send.
-        if (chrome.scripting?.executeScript) await pageAdapter(s.tabId);
-        assertCurrent(epoch);
-        if (stopRequested || (await locallyPaused())) throw new Error('Automatic connection stopped before task delivery.');
-        assertCurrent(epoch);
-        const result = await messageWithin(() => chrome.tabs.sendMessage(s.tabId, { type: 'RUN_JOB', job: data.job }), RUN_JOB_TIMEOUT_MS, 'RUN_JOB');
-        if (result?.error) throw new Error(result.error);
+        let windowLease;
+        try {
+          // A minimized browser window can suspend Gemini's renderer even though the
+          // tab itself still exists. Restore it without focusing it before PING/RUN_JOB.
+          windowLease = await wakeMinimizedGeminiWindow(tab);
+          // A saved tab can outlive an extension reload. Repair its missing receiver before
+          // the first RUN_JOB, never retry RUN_JOB after an uncertain send.
+          if (chrome.scripting?.executeScript) await pageAdapter(s.tabId);
+          assertCurrent(epoch);
+          if (stopRequested || (await locallyPaused())) throw new Error('Automatic connection stopped before task delivery.');
+          assertCurrent(epoch);
+          const result = await messageWithin(() => chrome.tabs.sendMessage(s.tabId, { type: 'RUN_JOB', job: data.job }), RUN_JOB_TIMEOUT_MS, 'RUN_JOB');
+          if (result?.error) throw new Error(result.error);
+        } catch (error) {
+          await reportTaskError(s, data.job, error, epoch);
+        } finally {
+          await restoreMinimizedGeminiWindow(windowLease);
+        }
       } catch (error) {
         await reportTaskError(s, data.job, error, epoch);
       }

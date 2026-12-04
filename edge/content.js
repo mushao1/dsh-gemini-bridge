@@ -212,7 +212,7 @@ async function reportResult(payload) {
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg?.type === 'PING') {
     const box = firstVisible(composerSelectors);
-    reply({ ready: true, version: '0.1.17', busy: activeRun || pageGenerating(), composerAvailable: !!box, composerEmpty: !!box && !composerText(box) });
+    reply({ ready: true, version: '0.1.18', busy: activeRun || pageGenerating(), composerAvailable: !!box, composerEmpty: !!box && !composerText(box) });
     return;
   }
   if (msg?.type === 'ARE_YOU_VISIBLE') { reply({ visible: document.visibilityState === 'visible' }); return; }
@@ -224,5 +224,5 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   return true;
 });
 
-globalThis.__dshGeminiPageAdapter = { runtime: chrome.runtime, version: '0.1.17' };
+globalThis.__dshGeminiPageAdapter = { runtime: chrome.runtime, version: '0.1.18' };
 })();

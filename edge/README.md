@@ -1,6 +1,8 @@
 # DSH Gemini Chrome / Edge extension
 
-Version **0.1.17** supports desktop **Google Chrome 120+** and **Microsoft Edge 120+** using the same Manifest V3 extension. The `edge/` directory name is retained for existing installations; it is the shared source, not an Edge-only build.
+Version **0.1.18** supports desktop **Google Chrome 120+** and **Microsoft Edge 120+** using the same Manifest V3 extension. The `edge/` directory name is retained for existing installations; it is the shared source, not an Edge-only build.
+
+When a paired Gemini tab belongs to a minimized browser window, the worker temporarily restores that window with `focused: false` before delivery so the renderer can continue generating while DSH stays in front. After the task, it minimizes the window again unless the user focused it manually. This uses the `windows` permission only for the paired window; it does not open, activate, navigate, or read browser credentials.
 
 ## 安装 / Installation
 
@@ -9,7 +11,7 @@ Version **0.1.17** supports desktop **Google Chrome 120+** and **Microsoft Edge 
 | Google Chrome | `chrome://extensions` | 开启「开发者模式」→「加载已解压的扩展程序」→ 选择此目录 / Developer mode → Load unpacked → choose this directory |
 | Microsoft Edge | `edge://extensions` | 开启「开发人员模式」→「加载解压缩的扩展」→ 选择此目录 / Developer mode → Load unpacked → choose this directory |
 
-Keep DSH running. Open and manually sign in to `https://gemini.google.com/` in the selected browser, then leave an empty composer ready. Reload the extension after an update and refresh Gemini; confirm extension version **0.1.17**. The extension automatically binds to this computer without pairing codes or a connect button. In DSH, use “开启自动咨询” / “Enable auto use” to check a fresh random-marker round trip; a saved switch is not proof of successful delivery.
+Keep DSH running. Open and manually sign in to `https://gemini.google.com/` in the selected browser, then leave an empty composer ready. Reload the extension after an update and refresh Gemini; confirm extension version **0.1.18**. The extension automatically binds to this computer without pairing codes or a connect button. In DSH, use “开启自动咨询” / “Enable auto use” to check a fresh random-marker round trip; a saved switch is not proof of successful delivery.
 
 The public manifest key keeps the fixed ID `laeifjceckiaddmbicgacfgfdjbkeoob` in both browsers. Do not remove or replace the key. If a legacy installation retains a different ID, remove it once and load this directory again. This is a developer-mode installation, not a browser-store release.
 

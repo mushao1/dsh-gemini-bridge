@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-gemini-bridge",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "private": true,
   "type": "module",
   "description": "Local Gemini collaboration for Google Chrome and Microsoft Edge with full task context, complete replies and verified bridge controls.",
