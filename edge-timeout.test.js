@@ -86,7 +86,7 @@ function content({ send = async message => message.type === 'CHECK_JOB' ? { acti
     message(message) { return observed(new Promise(resolve => handler(message, {}, resolve))); },
   };
 }
-async function worker({ receive = async () => ({ ready: true, composerEmpty: true }), host, executeScript, runtimeSend = async () => {}, getTab = async id => ({ id, url: 'https://gemini.google.com/app' }) } = {}) {
+async function worker({ receive = async () => ({ ready: true, composerEmpty: true }), host, executeScript, fixed = false, tabs = [], runtimeSend = async () => {}, getTab = async id => ({ id, url: 'https://gemini.google.com/app' }) } = {}) {
   const clock = fakeClock();
   const calls = [], messages = [], notifications = [], removed = [], clears = [];
   const store = {};
@@ -99,13 +99,13 @@ async function worker({ receive = async () => ({ ready: true, composerEmpty: tru
       async remove(key) { removed.push(key); delete store[key]; },
     } },
     tabs: {
-      get: getTab, async query() { return []; },
+      get: getTab, async query() { return [...tabs]; },
       sendMessage(id, message) { messages.push({ id, ...message, at: clock.now }); return receive(id, message); },
       onRemoved: { addListener(fn) { onRemoved = fn; } },
     },
     alarms: { async create() {}, async clear(name) { clears.push(name); }, onAlarm: noopEvent() },
     runtime: {
-      getURL: () => `chrome-extension://${'a'.repeat(32)}/`,
+      getURL: () => `chrome-extension://${fixed ? 'laeifjceckiaddmbicgacfgfdjbkeoob' : 'a'.repeat(32)}/`,
       sendMessage(message) { notifications.push(message); return runtimeSend(message); },
       onMessage: { addListener(fn) { handler = fn; } }, onStartup: noopEvent(), onInstalled: noopEvent(),
     },
@@ -118,14 +118,14 @@ async function worker({ receive = async () => ({ ready: true, composerEmpty: tru
       calls.push(call);
       const custom = await host?.(path, call, clock);
       if (custom?.response) return custom.response;
-      const data = custom ?? (path === 'state' ? { enabled: true, busy: false } : path === 'next' ? { job: { id: `job-${calls.filter(c => c.path === 'next').length}`, prompt: 'Offline mock prompt' } } : path === 'check' ? { active: true } : { ok: true });
+      const data = custom ?? (path === 'state' ? { enabled: true, busy: false } : path === 'next' ? { job: { id: `job-${calls.filter(c => c.path === 'next').length}`, prompt: 'Offline mock prompt' } } : path === 'check' ? { active: true } : path === 'bind' ? { ok: true, token: TOKEN } : { ok: true });
       return { ok: true, status: 200, async json() { return data; } };
     },
   });
   vm.runInContext(workerSource, context);
   await context.__dshGeminiStarted;
   await drain();
-  store[KEY] = { token: TOKEN, tabId: 7, pairedAt: 123 };
+  if (!fixed) store[KEY] = { token: TOKEN, tabId: 7, pairedAt: 123 };
   return {
     clock, calls, messages, notifications, store, removed, clears, context,
     get polling() { return vm.runInContext('polling', context); },
@@ -363,7 +363,195 @@ test('current auth error releases polling even if PAIR_ERROR has no acknowledgem
   assert.equal(w.notifications.length, 1);
 });
 
-test('a stalled adapter installation expires in five seconds and a late completion never delivers a task', async () => {
+test('a never-settling installation acknowledgement is verified by a later-ready receiver within five seconds', async () => {
+  const installation = deferred();
+  let ready = false, installs = 0;
+  const w = await worker({
+    executeScript: () => { installs++; return installation.promise; },
+    receive: async () => { if (!ready) throw new Error('No receiver'); return { ready: true, composerEmpty: true }; },
+  });
+  w.clock.setTimeout(() => { ready = true; }, 3500);
+  const probe = w.message({ type: 'STATE' });
+  await w.clock.advance(3999);
+  assert.equal(probe.settled, false);
+  assert.equal(vm.runInContext('adapterRepairs.size', w.context), 1);
+  await w.clock.advance(1);
+  assert.equal(probe.value.contentOnline, true);
+  assert.equal(installs, 1);
+  assert.deepEqual(w.messages.map(message => [message.type, message.at]), [['PING', 0], ['PING', 4000]]);
+  assert.equal(vm.runInContext('adapterRepairs.size', w.context), 0);
+  assert.equal(w.clock.timers.size, 0);
+  assert.equal(w.calls.some(call => call.path === 'next'), false);
+});
+
+test('slow initial PING, lookup, installation and final verification share one strict budget and release for explicit detection', async () => {
+  const installation = deferred(), lookup = deferred(), missing = deferred();
+  let ready = false, installedAt;
+  const w = await worker({
+    getTab: () => lookup.promise,
+    executeScript: () => { installedAt = w.clock.now; return installation.promise; },
+    receive: () => ready ? Promise.resolve({ ready: true, composerEmpty: true }) : missing.promise,
+  });
+  w.clock.setTimeout(() => lookup.resolve({ id: 7, url: 'https://gemini.google.com/app' }), 2000);
+  const first = observed(vm.runInContext('pageAdapter(7)', w.context));
+  await w.clock.advance(4999);
+  assert.equal(first.settled, false);
+  assert.equal(installedAt, 2000);
+  assert.deepEqual(w.messages.map(message => message.at), [0, 4000]);
+  await w.clock.advance(1);
+  assert.match(first.error.message, /installation.*timed out/i);
+  assert.equal(w.clock.now, 5000);
+  assert.equal(vm.runInContext('adapterRepairs.size', w.context), 0);
+  assert.equal(w.clock.timers.size, 0);
+  ready = true;
+  const next = w.message({ type: 'STATE' });
+  await drain();
+  assert.equal(next.value.contentOnline, true);
+  assert.equal(installedAt, 2000, 'the later ready probe does not inject again');
+  installation.reject(new Error('Late installation failure'));
+  missing.resolve({ ready: true });
+  await drain();
+  assert.equal(w.calls.some(call => call.path === 'next'), false);
+  assert.equal(w.messages.some(message => message.type === 'RUN_JOB'), false);
+});
+
+test('a concurrent short-budget probe does not wait for or duplicate the shared repair', async () => {
+  const installation = deferred();
+  let installs = 0;
+  const w = await worker({
+    executeScript: () => { installs++; return installation.promise; },
+    receive: async () => { throw new Error('No receiver'); },
+  });
+  const owner = observed(vm.runInContext('pageAdapter(7)', w.context));
+  await drain();
+  const joined = observed(vm.runInContext('pageAdapter(7, 200)', w.context));
+  await w.clock.advance(200);
+  assert.match(joined.error.message, /installation.*timed out/i);
+  assert.equal(owner.settled, false);
+  assert.equal(installs, 1);
+  assert.equal(vm.runInContext('adapterRepairs.size', w.context), 1, 'the original repair still owns the entry');
+  await w.clock.advance(4800);
+  assert.match(owner.error.message, /installation.*timed out/i);
+  assert.equal(vm.runInContext('adapterRepairs.size', w.context), 0);
+  assert.equal(w.clock.timers.size, 0);
+});
+
+test('adapter replies after a throttled total deadline cannot succeed or continue installation', async t => {
+  for (const stage of ['initial PING', 'tab lookup', 'installation', 'final PING']) {
+    await t.test(stage, async () => {
+      const late = deferred();
+      let pings = 0, installs = 0;
+      const w = await worker({
+        getTab: async id => stage === 'tab lookup' ? late.promise : { id, url: 'https://gemini.google.com/app' },
+        executeScript: async () => { installs++; if (stage === 'installation') await late.promise; },
+        receive: async () => {
+          pings++;
+          if (stage === 'initial PING' || (stage === 'final PING' && pings === 2)) return late.promise;
+          if (pings === 1) throw new Error('No receiver');
+          return { ready: true };
+        },
+      });
+      const probe = observed(vm.runInContext('pageAdapter(7)', w.context));
+      await drain();
+      w.clock.jump(5001);
+      late.resolve(stage === 'tab lookup' ? { id: 7, url: 'https://gemini.google.com/app' } : { ready: true });
+      await drain();
+      assert.match(probe.error.message, /timed out/i);
+      assert.equal(installs, stage === 'installation' || stage === 'final PING' ? 1 : 0);
+      assert.equal(pings, stage === 'final PING' ? 2 : 1);
+      assert.equal(vm.runInContext('adapterRepairs.size', w.context), 0);
+      assert.equal(w.clock.timers.size, 0);
+      assert.equal(w.calls.some(call => call.path === 'next'), false);
+    });
+  }
+});
+
+test('a failed automatic adapter scan releases recovery and the next explicit detection can succeed with Host disabled', async () => {
+  const installation = deferred(), tabs = [];
+  let ready = false, installs = 0;
+  const w = await worker({ fixed: true, tabs,
+    host: path => path === 'state' ? { enabled: false, busy: false } : undefined,
+    executeScript: () => { installs++; return installation.promise; },
+    receive: async () => { if (!ready) throw new Error('No receiver'); return { ready: true, composerEmpty: true }; },
+  });
+  tabs.push({ id: 7, url: 'https://gemini.google.com/app' });
+  const first = w.message({ type: 'STATE' });
+  await w.clock.advance(5000);
+  assert.equal(first.value.paired, false);
+  assert.match(first.value.error, /installation.*timed out/i);
+  assert.equal(vm.runInContext('adapterRepairs.size', w.context), 0);
+  assert.equal(vm.runInContext('recovering', w.context), undefined);
+  assert.equal(w.polling, false);
+  ready = true;
+  const second = w.message({ type: 'STATE' });
+  await drain();
+  assert.equal(second.value.contentOnline, true);
+  assert.equal(second.value.enabled, false);
+  assert.equal(w.store[KEY].tabId, 7);
+  assert.equal(installs, 1);
+  assert.equal(w.calls.some(call => call.path === 'next'), false);
+  assert.equal(w.calls.some(call => /enable|on/.test(call.path)), false);
+  assert.equal(w.messages.some(message => message.type === 'RUN_JOB'), false);
+});
+
+test('a timed-out claimed-job installation releases polling, never replays that job, and allows the next explicit poll', async () => {
+  const installation = deferred();
+  let ready = false;
+  const w = await worker({
+    executeScript: async () => { await installation.promise; ready = true; },
+    receive: async (_id, message) => {
+      if (message.type === 'PING') { if (!ready) throw new Error('No receiver'); return { ready: true }; }
+      return { ok: true };
+    },
+  });
+  const first = w.message({ type: 'POLL' });
+  await w.clock.advance(5000);
+  assert.equal(first.value.ok, true);
+  assert.equal(w.polling, false);
+  assert.equal(vm.runInContext('adapterRepairs.size', w.context), 0);
+  const failures = w.calls.filter(call => call.path === 'result');
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0].body.id, 'job-1');
+  assert.match(failures[0].body.error, /installation.*timed out/i);
+  assert.equal(w.messages.some(message => message.type === 'RUN_JOB'), false);
+  installation.resolve();
+  await drain();
+  assert.equal(w.messages.some(message => message.type === 'RUN_JOB'), false);
+  const second = w.message({ type: 'POLL' });
+  await drain();
+  assert.equal(second.value.ok, true);
+  assert.deepEqual(w.messages.filter(message => message.type === 'RUN_JOB').map(message => message.job.id), ['job-2']);
+  assert.equal(w.calls.filter(call => call.path === 'result').length, 1);
+});
+
+test('disconnect during a lost installation acknowledgement prevents delivery even if the final PING is ready', async () => {
+  const installation = deferred();
+  let ready = false;
+  const w = await worker({
+    executeScript: () => installation.promise,
+    receive: async (_id, message) => {
+      if (message.type === 'PING') { if (!ready) throw new Error('No receiver'); return { ready: true }; }
+      return { ok: true };
+    },
+  });
+  const poll = w.message({ type: 'POLL' });
+  await drain();
+  assert.equal(vm.runInContext('adapterRepairs.size', w.context), 1);
+  const disconnect = w.message({ type: 'DISCONNECT' });
+  await drain();
+  assert.equal(disconnect.value.ok, true);
+  ready = true;
+  await w.clock.advance(5000);
+  assert.equal(poll.value.ok, true);
+  assert.equal(w.polling, false);
+  assert.equal(vm.runInContext('adapterRepairs.size', w.context), 0);
+  assert.equal(w.store[KEY], undefined);
+  assert.equal(w.store.dshGeminiAutoPaused, true);
+  assert.equal(w.messages.some(message => message.type === 'RUN_JOB'), false);
+  assert.equal(w.calls.some(call => call.path === 'result'), false);
+});
+
+test('a stalled adapter installation fails within five seconds and a late completion never delivers a task', async () => {
   const gate = deferred();
   let ready = false;
   const w = await worker({

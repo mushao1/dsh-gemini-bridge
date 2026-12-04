@@ -214,6 +214,50 @@ test('a newer enable while checking prevents an old matching response from becom
   } finally { bridge.stop(); }
 });
 
+test('adapter installation failure releases the request and a new explicit check succeeds in the same lifetime', { timeout: 5000 }, async () => {
+  const bridge = await fixture();
+  try {
+    const first = bridge.invoke('gemini-on-check');
+    await flush();
+    const oldJob = await bridge.next();
+    await bridge.post('result', { id: oldJob.id, error: 'Adapter installation acknowledgement timed out.' });
+    const failure = await first;
+    assert.equal(failure.kind, 'error');
+    assert.match(failure.text, /刷新.*Gemini.*重新检测/);
+    assert.match(failure.text, /无需新建会话/);
+    const status = await bridge.invoke('gemini-status');
+    assert.match(status.text, /最近检测失败原因：Adapter installation acknowledgement timed out/);
+    const state = await (await bridge.post('state')).json();
+    assert.equal(state.enabled, true);
+    assert.equal(state.busy, false);
+    assert.equal((await (await bridge.post('next')).json()).job, null, 'a failed task is not automatically replayed');
+    const second = bridge.invoke('gemini-check');
+    const newJob = await bridge.next();
+    assert.notEqual(newJob.id, oldJob.id);
+    assert.notEqual(markerOf(newJob), markerOf(oldJob));
+    await bridge.post('result', { id: oldJob.id, answer: markerOf(oldJob) });
+    assert.equal((await (await bridge.post('check', { id: newJob.id })).json()).active, true, 'late old result cannot end the new check');
+    await bridge.post('result', { id: newJob.id, answer: markerOf(newJob) });
+    assert.equal((await second).kind, 'success');
+    assert.doesNotMatch((await bridge.invoke('gemini-status')).text, /最近检测失败原因/);
+  } finally { bridge.stop(); }
+});
+
+test('a duplicate enable-and-check does not invalidate the check already running', { timeout: 5000 }, async () => {
+  const bridge = await fixture();
+  try {
+    const first = bridge.invoke('gemini-on-check');
+    await flush();
+    const job = await bridge.next();
+    const duplicate = await bridge.invoke('gemini-on-check');
+    assert.equal(duplicate.kind, 'error');
+    assert.match(duplicate.text, /未修改原请求/);
+    await bridge.post('result', { id: job.id, answer: markerOf(job) });
+    assert.equal((await first).kind, 'success');
+    assert.match((await bridge.invoke('gemini-status')).text, /真实收发检测：成功/);
+  } finally { bridge.stop(); }
+});
+
 test('enabling again invalidates old connectivity proof and a new plugin lifetime has no cached success', { timeout: 5000 }, async () => {
   let bridge = await fixture();
   try {

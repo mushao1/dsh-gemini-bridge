@@ -17,11 +17,21 @@ let connectionIssue;
 const adapterRepairs = new Map();
 // Repair only the page adapter. This never submits or replays a Gemini task.
 async function pageAdapter(tabId, budgetMs = PAGE_IPC_TIMEOUT_MS) {
-  if (adapterRepairs.has(tabId)) return await adapterRepairs.get(tabId);
+  const deadline = Date.now() + budgetMs;
+  const remaining = () => {
+    const ms = deadline - Date.now();
+    if (ms <= 0) throw new Error('Gemini page adapter installation timed out.');
+    return ms;
+  };
+  const within = async (send, ms, label) => {
+    const result = await messageWithin(() => { remaining(); return send(); }, Math.min(ms, remaining()), label);
+    remaining(); // A throttled timer must not accept a response after the total deadline.
+    return result;
+  };
+  const shared = adapterRepairs.get(tabId);
+  if (shared) return await within(() => shared, remaining(), 'Adapter installation');
   const repair = (async () => {
-    const deadline = Date.now() + budgetMs;
-    const remaining = () => Math.max(1, deadline - Date.now());
-    const ping = ms => messageWithin(() => chrome.tabs.sendMessage(tabId, { type: 'PING' }), ms, 'PING');
+    const ping = ms => within(() => chrome.tabs.sendMessage(tabId, { type: 'PING' }), ms, 'PING');
     let firstError;
     try {
       const page = await ping(chrome.scripting?.executeScript ? Math.min(1000, remaining()) : remaining());
@@ -29,12 +39,20 @@ async function pageAdapter(tabId, budgetMs = PAGE_IPC_TIMEOUT_MS) {
     } catch (error) { firstError = error; }
     if (!chrome.scripting?.executeScript || Date.now() >= deadline) throw new Error('Gemini page adapter unavailable. Refresh the Gemini tab after reloading the extension, then reconnect.' + (firstError ? ' ' + firstError.message : ''));
     // Recheck the exact tab before injecting. Never open, navigate, activate or clear it.
-    const tab = await messageWithin(() => chrome.tabs.get(tabId), remaining(), 'tabs.get');
+    const tab = await within(() => chrome.tabs.get(tabId), remaining(), 'tabs.get');
     if (!isGemini(tab)) throw new Error('Paired tab navigated away from Gemini.');
-    await messageWithin(() => chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] }), remaining(), 'Adapter installation');
-    if (Date.now() >= deadline) throw new Error('Gemini page adapter installation timed out.');
-    const page = await ping(remaining());
-    if (page?.ready !== true) throw new Error('Gemini page adapter did not respond after installation. Check extension site access for gemini.google.com.');
+    let installationError;
+    try {
+      const available = remaining();
+      // Loading pages may never reach document_idle. Inject now, and reserve part of the
+      // SAME budget for a final PING: a missing installation acknowledgement is not proof
+      // that the receiver is missing. Never resend RUN_JOB to test page availability.
+      await within(() => chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'], injectImmediately: true }), available - Math.min(1000, available / 2), 'Adapter installation');
+    } catch (error) { installationError = error; }
+    let page;
+    try { page = await ping(remaining()); }
+    catch (error) { throw installationError || error; }
+    if (page?.ready !== true) throw installationError || new Error('Gemini page adapter did not respond after installation. Check extension site access for gemini.google.com.');
     return page;
   })();
   adapterRepairs.set(tabId, repair);

@@ -320,7 +320,7 @@ test('hidden content pages poll and answer readiness without requiring visibilit
   await Promise.resolve();
   assert.ok(sent.includes('POLL'));
   assert.equal(c.ping().ready, true);
-  assert.equal(c.ping().version, '0.1.16');
+  assert.equal(c.ping().version, '0.1.17');
   assert.equal(c.ping().composerAvailable, false);
   assert.equal(c.ping().composerEmpty, false, 'page readiness alone cannot authorize selecting a new tab');
 });
@@ -416,9 +416,29 @@ test('an existing Gemini page without a receiver is repaired and selected after 
   assert.equal(installs.length, 1);
   assert.equal(installs[0].target.tabId, 7);
   assert.deepEqual([...installs[0].files], ['content.js']);
+  assert.equal(installs[0].injectImmediately, true, 'repair must not wait for a loading Gemini page to reach document_idle');
   assert.equal(w.store[KEY].tabId, 7);
   assert.ok(w.calls.some(call => call.path === 'next'));
   assert.equal(messages.filter(type => type === 'RUN_JOB').length, 1);
+});
+
+test('a rejected installation acknowledgement still accepts a ready receiver without a second install', async () => {
+  let ready = false, installs = 0;
+  const messages = [];
+  const w = await worker({
+    executeScript: async () => { installs++; ready = true; throw new Error('Installation message port closed'); },
+    receive: async (_id, message) => {
+      messages.push(message.type);
+      if (!ready) throw new Error('No receiver');
+      return { ready: true, composerEmpty: true };
+    },
+  });
+  const page = await vm.runInContext('checkTab(7)', w.context);
+  assert.equal(page.ready, true);
+  assert.equal(installs, 1);
+  assert.deepEqual(messages, ['PING', 'PING']);
+  assert.equal(vm.runInContext('adapterRepairs.size', w.context), 0);
+  assert.equal(w.calls.some(call => call.path === 'next'), false);
 });
 
 test('a saved tab is repaired after claiming its job and RUN_JOB is submitted only once', async () => {
@@ -511,7 +531,7 @@ test('production adapter injection is idempotent and installs only one timer and
   assert.equal(receivers, 1);
   assert.equal(intervals, 1);
   assert.equal(visibilityListeners, 1);
-  assert.equal(context.__dshGeminiPageAdapter.version, '0.1.16');
+  assert.equal(context.__dshGeminiPageAdapter.version, '0.1.17');
 });
 
 test('popup distinguishes a missing composer from a user draft', async () => {

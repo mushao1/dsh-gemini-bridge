@@ -1,6 +1,6 @@
 # DSH Gemini Chrome / Edge extension
 
-Version **0.1.16** supports desktop **Google Chrome 120+** and **Microsoft Edge 120+** using the same Manifest V3 extension. The `edge/` directory name is retained for existing installations; it is the shared source, not an Edge-only build.
+Version **0.1.17** supports desktop **Google Chrome 120+** and **Microsoft Edge 120+** using the same Manifest V3 extension. The `edge/` directory name is retained for existing installations; it is the shared source, not an Edge-only build.
 
 ## 安装 / Installation
 
@@ -9,7 +9,7 @@ Version **0.1.16** supports desktop **Google Chrome 120+** and **Microsoft Edge 
 | Google Chrome | `chrome://extensions` | 开启「开发者模式」→「加载已解压的扩展程序」→ 选择此目录 / Developer mode → Load unpacked → choose this directory |
 | Microsoft Edge | `edge://extensions` | 开启「开发人员模式」→「加载解压缩的扩展」→ 选择此目录 / Developer mode → Load unpacked → choose this directory |
 
-Keep DSH running. Open and manually sign in to `https://gemini.google.com/` in the selected browser, then leave an empty composer ready. Reload the extension after an update and refresh Gemini; confirm extension version **0.1.16**. The extension automatically binds to this computer without pairing codes or a connect button. In DSH, use “开启自动咨询” / “Enable auto use” to check a fresh random-marker round trip; a saved switch is not proof of successful delivery.
+Keep DSH running. Open and manually sign in to `https://gemini.google.com/` in the selected browser, then leave an empty composer ready. Reload the extension after an update and refresh Gemini; confirm extension version **0.1.17**. The extension automatically binds to this computer without pairing codes or a connect button. In DSH, use “开启自动咨询” / “Enable auto use” to check a fresh random-marker round trip; a saved switch is not proof of successful delivery.
 
 The public manifest key keeps the fixed ID `laeifjceckiaddmbicgacfgfdjbkeoob` in both browsers. Do not remove or replace the key. If a legacy installation retains a different ID, remove it once and load this directory again. This is a developer-mode installation, not a browser-store release.
 
@@ -46,5 +46,7 @@ All task endpoints require the saved bearer token; fixed tokens also require the
 The extension uses Chromium `chrome.*` APIs in both browsers, with no Edge-only API. Its 30-second MV3 alarm requires Chromium 120+, declared as `minimum_chrome_version: "120"`; see [Chrome 120 service-worker changes](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle#chrome-120). Background page polling is the primary receiver wake-up, and the alarm is a fallback, not a precise schedule. Sleeping/discarded tabs may need waking.
 
 PING reports adapter readiness, composer availability/emptiness and known generation activity. Task execution independently checks the draft, generation state and Host authority before sending. A missing adapter may be repaired only in an exact Gemini HTTPS tab; check extension site access if this is blocked. The page waits up to five minutes, with a six-minute Host deadline. Only fresh response nodes are returned; failed result uploads retry the same payload, never the question. An unknown page layout fails closed.
+
+Adapter repair injects immediately rather than waiting for `document_idle`, and reserves a final PING inside the same five-second repair budget. A lost installation acknowledgement can succeed only if that PING confirms a ready receiver. A real timeout releases repair/poll guards; it never replays the claimed job. After a failure, refresh the signed-in Gemini page and explicitly choose **重新检测 / Check again** in the existing DSH session. If needed, reload the extension at the browser's extensions page first, then refresh Gemini. DSH Status and Turn off do not touch its main draft or attachments. No new conversation is needed.
 
 Run the parent project's regression suite (see the root README). Offline checks cover fixed key/ID across Host, worker and popup, MV3 minimum version/permissions, recovery, draft protection and competing receivers delivering once. They do not launch browsers or read profiles. **A real signed-in Chrome/Edge check is still required** to verify current Google layout, extension site/local-network permissions, worker suspension and generation. Supported Stop-button detection is English/Chinese.

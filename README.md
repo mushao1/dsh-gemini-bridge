@@ -2,6 +2,21 @@
 
 Single-user local binding for DSH and a shared unpacked Google Chrome / Microsoft Edge extension. Version 0.1.11 shares full relevant task context, removes fixed prompt and answer character caps, preserves complete replies, and lets Gemini choose response depth and length to match the task. Version 0.1.10 makes the DSH enable button verify a real random-marker round trip after saving authority, with a 60-second check deadline and visible success/failure from the actual command outcome. Switch state, connection checks and actual consultation are distinct. Empty/page-label-only replies never count as successful consultation. The 0.1.9 bounded restore, browser IPC, cancellation and API-safety protections remain supported.
 
+## 检测失败后在原会话恢复（0.1.17）
+
+修复 `Adapter installation acknowledgement timed out.` 后控制按钮被 DSH 主输入框草稿、残留命令或旧的挂起检测挡住的问题。
+
+- 「开启自动咨询」「查看状态」「关闭」和失败卡片的「重新检测」直接执行 DSH 已注册的会话命令，不改写、不提交主输入框，也不带上其中的附件。输入框处于 claimed / submitting 等阶段时，状态查询和关闭仍可用。手动「提问」继续保留主草稿与附件保护。
+- 每次显式点击只发起一次命令。真实回执直接显示；延迟的旧检测记录不能盖过后来的关闭结果。客户端检测确认等待最多120秒（包括保存与60秒检测），状态查询15秒、关闭45秒；旧会话中没有完成结果的检测指示也在120秒后解锁。达到时限只说明结果未确认，不声明未发送或成功，不自动重发。
+- 浏览器补载适配器使用立即注入，不再等页面 `document_idle`。安装确认丢失时，在同一个5秒适配器预算内再用 PING 验证接收器；只修复接收器，不再次发送任务。真实失败释放恢复锁，后续显式检测可以继续。
+- 失败结果显示「未通过」、具体原因和「重新检测」。本机状态也保留最近失败原因。重复开启检测不会使正在执行的原请求失效。
+
+**以后再次遇到同类错误：**在当前会话查看状态；确认 Gemini 已登录且准备使用的输入框为空，必要时刷新该 Gemini 标签页，再点「重新检测」（`/gemini-check`）。仍失败时，去 `chrome://extensions` 或 `edge://extensions` 重载本扩展，再刷新 Gemini 后检测。等待异常时可先点「关闭」结束等待，再点「开启自动咨询」。这些控制不要求清空 DSH 主草稿，**无需新建会话**。检测发送新的随机标记，不回放上一次问题。
+
+**本次更新需要一次性加载新代码：**通过 DSH 插件管理器安装本地更新，按其激活结果操作；若显示需要重启，完全退出并重新打开 DSH，然后刷新原会话页面。在选用的 Chrome/Edge 扩展管理页重载此目录的扩展，确认扩展版本 **0.1.17**，再刷新 Gemini 标签页。页面适配器报告相同发布版本。保存的关闭和撤销状态保留。
+
+离线回归验证恢复状态机与不重发约束；不代替已登录真实 Chrome/Edge 页面和 DSH GUI 的交互验证。
+
 ## Chrome / Edge 共用扩展（0.1.16）
 
 支持桌面 **Google Chrome 120+** 和 **Microsoft Edge 120+**。两者加载同一个 `edge/` 目录：目录名为兼容已有 Edge 安装保留，不需要复制或另建 Chrome 版本。扩展使用 Manifest V3 和 Chromium 通用接口；`minimum_chrome_version: 120` 对应现有 30 秒 alarm 的最低版本，见 [Chrome 120 官方生命周期说明](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle#chrome-120)。

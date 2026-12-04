@@ -431,9 +431,13 @@ export function apply(ctx) {
       return `检测成功：Gemini 已准确回复本次随机测试标记，DSH → Chrome/Edge → Gemini → DSH 收发链路已验证。检测时间：${connectionCheck.at}。自动咨询开关已开启。此结果只证明检测时能收发，不代表主模型每个任务都已咨询；实际咨询可查看工具调用或“本机绑定状态”。`;
     } catch (error) {
       // Off/unpair or a newer enable owns state; a stale completion cannot overwrite it.
-      if (epoch === authorityEpoch && connectionCheck === attempt) connectionCheck = { outcome: 'failed', at: new Date().toISOString() };
-      notify('Gemini 连通检测未通过', '本次等待已结束，不自动重发；请查看 DSH 命令结果中的原因。');
-      throw new Error(`${enabled ? '自动咨询开关已开启，但真实收发检测未通过' : '桥接已关闭，真实收发检测未完成'}：${error.message} 请检查“本机绑定状态”和 Chrome/Edge Gemini 标签页。`);
+      const current = epoch === authorityEpoch && connectionCheck === attempt;
+      if (current) connectionCheck = { outcome: 'failed', at: new Date().toISOString(), reason: error.message };
+      if (current) notify('Gemini 连通检测未通过', '本次等待已结束，不自动重发；可在当前会话重新检测，无需新建会话。');
+      const recovery = /adapter|installation|PING.*timed out|receiving end|establish connection/i.test(error.message)
+        ? 'Gemini 页面适配器未就绪。请刷新已登录的 Gemini 标签页；仍失败时，在 Chrome/Edge 扩展管理页重载本扩展并刷新 Gemini，然后在本会话点“重新检测”或运行 /gemini-check。'
+        : '请查看“本机绑定状态”和 Chrome/Edge Gemini 标签页；恢复后在本会话点“重新检测”或运行 /gemini-check。';
+      throw new Error(`${enabled ? '自动咨询开关已开启，但真实收发检测未通过' : '桥接已关闭，真实收发检测未完成'}：${error.message} ${recovery} 无需新建会话；不自动重发。`);
     }
   };
   command('gemini-on', '开启并记住本机 Gemini 固定绑定（不发送连通检测）', async () => {
@@ -442,6 +446,7 @@ export function apply(ctx) {
   });
   // User-only authority grant; the UI calls this one command, never a client-side two-step flow.
   command('gemini-on-check', '开启自动咨询并发送随机标记验证真实收发（检测最多60秒）', async (_input, signal) => {
+    if (pending) throw new Error('已有 Gemini 请求正在运行，未开始新检测，也未修改原请求；可查看状态或关闭后恢复。');
     try { await enableBridge(); }
     catch (error) { throw new Error(`开启／保存开关未成功，连通检测未开始：${error.message}`); }
     return await checkConnection(signal);
@@ -458,7 +463,7 @@ export function apply(ctx) {
     checkListener();
     const checked = !connectionCheck ? '尚未检测（或开关状态变化后已失效）' : connectionCheck.outcome === 'checking' ? '正在检测，最多60秒' : `${connectionCheck.outcome === 'succeeded' ? '成功，只证明当时连通' : '未通过'}，${connectionCheck.at}`;
     const consulted = !lastConsultation ? '本次插件运行尚无记录；连通检测不算实际咨询' : `${lastConsultation.outcome === 'succeeded' ? '成功收到有效正文' : '失败'}，${lastConsultation.at}，${lastConsultation.kind === 'command' ? '手动提问' : '主模型工具调用'}（跨会话的最近一次记录，不证明当前任务已咨询）`;
-    return `Gemini：${pairing?.fixed ? '本机固定绑定' : paired() ? '旧版手动配对' : fixed.get()?.revoked ? '自动绑定已撤销' : '等待新版扩展自动连接'}；${enabled ? '已开启' : '已关闭'}；${pending ? '请求处理中' : '空闲'}；${receiver.recent() ? '近期有扩展接收轮询（网页生成能力未确认）' : '没有近期扩展接收轮询，请检查 Chrome/Edge Gemini 标签页'}。新版扩展无需配对码。\n真实收发检测：${checked}。\n最近实际咨询：${consulted}。`;
+    return `Gemini：${pairing?.fixed ? '本机固定绑定' : paired() ? '旧版手动配对' : fixed.get()?.revoked ? '自动绑定已撤销' : '等待新版扩展自动连接'}；${enabled ? '已开启' : '已关闭'}；${pending ? '请求处理中' : '空闲'}；${receiver.recent() ? '近期有扩展接收轮询（网页生成能力未确认）' : '没有近期扩展接收轮询，请检查 Chrome/Edge Gemini 标签页'}。新版扩展无需配对码。\n真实收发检测：${checked}。${connectionCheck?.reason ? `\n最近检测失败原因：${connectionCheck.reason}。可在本会话重新检测，无需新建会话。` : ''}\n最近实际咨询：${consulted}。`;
   });
   command('gemini', '直接向已配对的 Gemini 标签页发一个问题', async (input, signal) => reference((await sendToGemini('command', { question: input }, { signal })).answer), { hint: '<问题>' });
 
